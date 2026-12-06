@@ -6,10 +6,11 @@ import jwt from 'jsonwebtoken';
 
 export async function verifyPasscodeService(passcode: string) {
   const now = new Date();
+  const cleanPasscode = passcode.trim();
 
   const accessCode = await prisma.accessCode.findFirst({
     where: {
-      code: { equals: passcode, mode: 'insensitive' },
+      code: { equals: cleanPasscode, mode: 'insensitive' },
       isActive: true,
       OR: [
         { expiresAt: null },

@@ -43,6 +43,7 @@ export default function MediaStage({ player, interactive, immersive, isFullscree
         key={`html5-${mode}-${reloadKey}`}
         {...common}
         kind={mode}
+        rate={player.rate}
         src={source.src}
         poster={track.thumbnail}
         loadTimeout={source.timeout || 0}

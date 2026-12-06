@@ -22,23 +22,24 @@ export default function PasscodeGate({ onUnlock, initialPasscode = '' }) {
   }, [initialPasscode, hasAutoSubmitted]);
 
   const validateCode = async (codeToValidate) => {
-    if (!codeToValidate) return;
+    const cleanCode = codeToValidate?.trim();
+    if (!cleanCode) return;
     setError('');
     setLoading(true);
 
     try {
-      const result = await validatePasscode(codeToValidate);
+      const result = await validatePasscode(cleanCode);
 
       if (!result.ok) {
-        const normalized = codeToValidate.trim().toUpperCase();
+        const normalized = cleanCode.toUpperCase();
         if (normalized === 'LOVE' || normalized === 'LOVE2026' || normalized === 'LIB2026' || normalized === 'LOVEISBLIND') {
           setPasscode('');
-          onUnlock({ id: 7, title: 'Love is Blind 2026', type: 'MUSIC' }, codeToValidate);
+          onUnlock({ id: 7, title: 'Love is Blind 2026', type: 'MUSIC' }, normalized);
           return;
         }
         if (normalized === 'PAIN') {
           setPasscode('');
-          onUnlock({ id: 6, title: 'Exclusive Store', type: 'MUSIC' }, codeToValidate);
+          onUnlock({ id: 6, title: 'Exclusive Store', type: 'MUSIC' }, normalized);
           return;
         }
 
@@ -49,17 +50,17 @@ export default function PasscodeGate({ onUnlock, initialPasscode = '' }) {
       }
 
       setPasscode('');
-      onUnlock(result.data?.data?.content, codeToValidate);
+      onUnlock(result.data?.data?.content, cleanCode);
     } catch (err) {
-      const normalized = codeToValidate.trim().toUpperCase();
+      const normalized = cleanCode.toUpperCase();
       if (normalized === 'LOVE' || normalized === 'LOVE2026' || normalized === 'LIB2026' || normalized === 'LOVEISBLIND') {
         setPasscode('');
-        onUnlock({ id: 7, title: 'Love is Blind 2026', type: 'MUSIC' }, codeToValidate);
+        onUnlock({ id: 7, title: 'Love is Blind 2026', type: 'MUSIC' }, normalized);
         return;
       }
       if (normalized === 'PAIN') {
         setPasscode('');
-        onUnlock({ id: 6, title: 'Exclusive Store', type: 'MUSIC' }, codeToValidate);
+        onUnlock({ id: 6, title: 'Exclusive Store', type: 'MUSIC' }, normalized);
         return;
       }
 
@@ -84,7 +85,7 @@ export default function PasscodeGate({ onUnlock, initialPasscode = '' }) {
   };
 
   return (
-    <div className="relative w-full min-h-screen bg-[#f5f3f0] dark:bg-[#0a0a0a] text-[#0a0a0a] dark:text-[#f5f3f0] flex items-center justify-center overflow-hidden transition-colors duration-500">
+    <div className="relative w-full min-h-[100dvh] bg-[#f5f3f0] dark:bg-[#0a0a0a] text-[#0a0a0a] dark:text-[#f5f3f0] flex items-center justify-center overflow-x-hidden py-6 px-3 sm:px-4 transition-colors duration-500">
       {/* Premium Grain Overlay - Adds tactile, handcrafted feel */}
       <div className="grain-overlay" />
 
@@ -133,16 +134,16 @@ export default function PasscodeGate({ onUnlock, initialPasscode = '' }) {
           animate={isShaking ? { x: [-10, 10, -10, 10, -5, 5, 0] } : {}}
           transition={{ duration: 0.4 }}
         >
-          <div className="relative px-8 py-12 md:px-12 md:py-16">
+          <div className="relative px-6 py-8 sm:px-8 sm:py-12 md:px-12 md:py-16 [@media(orientation:landscape)_and_(max-height:540px)]:py-6">
             {/* Header */}
             <motion.div
-              className="text-center mb-10"
+              className="text-center mb-6 sm:mb-10 [@media(orientation:landscape)_and_(max-height:540px)]:mb-5"
               initial={{ opacity: 0, y: -20 }}
               animate={{ opacity: 1, y: 0 }}
               transition={{ delay: 0.3, duration: 0.8 }}
             >
               <motion.div
-                className="inline-flex items-center justify-center w-20 h-20 mb-6 rounded-full bg-[#ff6b35] shadow-xl shadow-[#ff6b35]/30 ring-4 ring-[#0a0a0a]"
+                className="inline-flex items-center justify-center w-16 h-16 sm:w-20 sm:h-20 [@media(orientation:landscape)_and_(max-height:540px)]:w-14 [@media(orientation:landscape)_and_(max-height:540px)]:h-14 mb-4 sm:mb-6 [@media(orientation:landscape)_and_(max-height:540px)]:mb-3 rounded-full bg-[#ff6b35] shadow-xl shadow-[#ff6b35]/30 ring-4 ring-[#0a0a0a]"
                 animate={{ scale: [1, 1.05, 1], rotate: [0, 3, -3, 0] }}
                 transition={{ duration: 4, repeat: Infinity, ease: 'easeInOut' }}
               >
@@ -181,6 +182,8 @@ export default function PasscodeGate({ onUnlock, initialPasscode = '' }) {
                     inputMode="text"
                     autoComplete="off"
                     autoCorrect="off"
+                    autoCapitalize="none"
+                    spellCheck={false}
                     value={passcode}
                     onChange={handleInputChange}
                     placeholder="ENTER CODE"

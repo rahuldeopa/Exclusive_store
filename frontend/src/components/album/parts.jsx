@@ -108,28 +108,37 @@ export function ModeSwitch({ player, className, size = 'md' }) {
   );
 }
 
-/** Per-track download buttons with preparing / done feedback. */
+/** Per-track download buttons with preparing / progress / done feedback. */
 export function DownloadButtons({ track, compact = false, dense = false }) {
   const [state, setState] = useState({});
+  const [progress, setProgress] = useState({});
   if (!track?.downloads?.length) return null;
 
   const start = async (item) => {
     if (state[item.key] === 'busy') return;
     setState((s) => ({ ...s, [item.key]: 'busy' }));
+    setProgress((p) => ({ ...p, [item.key]: null }));
     try {
-      await runDownload(item);
+      await runDownload({
+        ...item,
+        onProgress: (pct) => setProgress((p) => ({ ...p, [item.key]: pct })),
+      });
       setState((s) => ({ ...s, [item.key]: 'done' }));
     } catch (err) {
       console.error('Download failed:', err);
       if (item.fallbackHref) window.open(item.fallbackHref, '_blank', 'noopener');
       setState((s) => ({ ...s, [item.key]: 'error' }));
     } finally {
-      setTimeout(() => setState((s) => ({ ...s, [item.key]: undefined })), 2500);
+      setTimeout(() => {
+        setState((s) => ({ ...s, [item.key]: undefined }));
+        setProgress((p) => ({ ...p, [item.key]: undefined }));
+      }, 2500);
     }
   };
 
   return track.downloads.map((item) => {
     const st = state[item.key];
+    const pct = progress[item.key];
     return (
       <button
         key={item.key}
@@ -154,7 +163,17 @@ export function DownloadButtons({ track, compact = false, dense = false }) {
         ) : (
           <Download className={dense ? 'w-3 h-3' : 'w-4 h-4'} />
         )}
-        <span>{st === 'busy' ? 'Preparing…' : st === 'done' ? 'Started' : st === 'error' ? 'Failed' : item.label}</span>
+        <span>
+          {st === 'busy'
+            ? pct != null
+              ? `${pct}%`
+              : 'Preparing…'
+            : st === 'done'
+              ? 'Started'
+              : st === 'error'
+                ? 'Failed'
+                : item.label}
+        </span>
       </button>
     );
   });

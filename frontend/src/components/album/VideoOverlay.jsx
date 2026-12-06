@@ -7,14 +7,19 @@ import {
   Maximize,
   Minimize,
   Pause,
+  PictureInPicture2,
   Play,
+  RotateCcw,
+  RotateCw,
+  Settings,
   SkipBack,
   SkipForward,
   Volume2,
   VolumeX,
 } from 'lucide-react';
+import PlayerSettings from './PlayerSettings';
 import SeekBar from './SeekBar';
-import { cx, formatTime } from './utils';
+import { cx, formatTime, supportsPictureInPicture, togglePictureInPicture } from './utils';
 import { hasAudio } from './usePlayer';
 
 const HIDE_DELAY = 3000;
@@ -28,10 +33,11 @@ const SEEK_STEP = 10;
  *  - mouse: click toggles play, double-click toggles fullscreen
  */
 export default function VideoOverlay({ player, immersive, isFullscreen, onToggleFullscreen, onMinimize, showMinimize = true }) {
-  const { status, track, album, wantPlay, needsGesture, actions } = player;
+  const { status, track, album, source, wantPlay, needsGesture, actions } = player;
   const [visible, setVisible] = useState(true);
   const [ripple, setRipple] = useState(null);
   const [scrubbing, setScrubbing] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const hideTimer = useRef(null);
   const tapTimer = useRef(null);
   const rippleTimer = useRef(null);
@@ -53,11 +59,11 @@ export default function VideoOverlay({ player, immersive, isFullscreen, onToggle
     scheduleHide();
   }, [scheduleHide]);
 
-  // Keep controls up while paused or scrubbing; auto-hide while playing.
+  // Keep controls up while paused, scrubbing or choosing settings; auto-hide while playing.
   useEffect(() => {
-    if (playing && !scrubbing) scheduleHide();
+    if (playing && !scrubbing && !settingsOpen) scheduleHide();
     else clearTimeout(hideTimer.current);
-  }, [playing, scrubbing, scheduleHide]);
+  }, [playing, scrubbing, settingsOpen, scheduleHide]);
 
   useEffect(() => () => {
     clearTimeout(hideTimer.current);
@@ -92,13 +98,19 @@ export default function VideoOverlay({ player, immersive, isFullscreen, onToggle
     pointerStart.current = null;
     if (!start || isControl(e)) return;
 
+    // A tap outside the settings panel only closes it.
+    if (settingsOpen) {
+      setSettingsOpen(false);
+      return;
+    }
+
     const dx = e.clientX - start.x;
     const dy = e.clientY - start.y;
 
     // Vertical swipes
     if (Math.abs(dy) > 60 && Math.abs(dy) > Math.abs(dx) * 1.3) {
       if (dy > 0) {
-        if (isFullscreen || immersive) onToggleFullscreen(false);
+        if (isFullscreen) onToggleFullscreen(false);
         else onMinimize();
       } else if (!isFullscreen) {
         onToggleFullscreen(true);
@@ -167,9 +179,11 @@ export default function VideoOverlay({ player, immersive, isFullscreen, onToggle
     },
   });
 
-  const showControls = visible || !playing || scrubbing;
+  const showControls = visible || !playing || scrubbing || settingsOpen;
   const canSong = hasAudio(track);
-  const edgeX = 'px-[max(12px,env(safe-area-inset-left))] pr-[max(12px,env(safe-area-inset-right))]';
+  const ownPlayer = source?.type === 'html5';
+  const skipButton = 'pointer-events-auto relative w-11 h-11 flex items-center justify-center rounded-full bg-black/30 text-white hover:bg-black/50 active:scale-90 transition';
+  const edgeX = 'pl-[max(12px,env(safe-area-inset-left))] pr-[max(12px,env(safe-area-inset-right))]';
 
   return (
     <div
@@ -258,14 +272,23 @@ export default function VideoOverlay({ player, immersive, isFullscreen, onToggle
         </div>
 
         {/* Center transport */}
-        <div className="absolute inset-0 flex items-center justify-center gap-8 sm:gap-14 pointer-events-none">
+        <div className="absolute inset-0 flex items-center justify-center gap-2.5 sm:gap-8 pointer-events-none">
           <button
             type="button"
             {...control(actions.prev)}
-            className="pointer-events-auto w-12 h-12 flex items-center justify-center rounded-full bg-black/30 text-white hover:bg-black/50 active:scale-90 transition"
+            className="pointer-events-auto w-11 h-11 flex items-center justify-center rounded-full bg-black/30 text-white hover:bg-black/50 active:scale-90 transition"
             aria-label="Previous"
           >
-            <SkipBack className="w-6 h-6 fill-current" />
+            <SkipBack className="w-5 h-5 fill-current" />
+          </button>
+          <button
+            type="button"
+            {...control(() => seekFromTap('left'))}
+            className={skipButton}
+            aria-label="Back 10 seconds"
+          >
+            <RotateCcw className="w-7 h-7" strokeWidth={1.5} />
+            <span className="absolute inset-0 flex items-center justify-center text-[9px] font-bold">{SEEK_STEP}</span>
           </button>
           <button
             type="button"
@@ -283,11 +306,20 @@ export default function VideoOverlay({ player, immersive, isFullscreen, onToggle
           </button>
           <button
             type="button"
+            {...control(() => seekFromTap('right'))}
+            className={skipButton}
+            aria-label="Forward 10 seconds"
+          >
+            <RotateCw className="w-7 h-7" strokeWidth={1.5} />
+            <span className="absolute inset-0 flex items-center justify-center text-[9px] font-bold">{SEEK_STEP}</span>
+          </button>
+          <button
+            type="button"
             {...control(actions.next)}
-            className="pointer-events-auto w-12 h-12 flex items-center justify-center rounded-full bg-black/30 text-white hover:bg-black/50 active:scale-90 transition"
+            className="pointer-events-auto w-11 h-11 flex items-center justify-center rounded-full bg-black/30 text-white hover:bg-black/50 active:scale-90 transition"
             aria-label="Next"
           >
-            <SkipForward className="w-6 h-6 fill-current" />
+            <SkipForward className="w-5 h-5 fill-current" />
           </button>
         </div>
 
@@ -295,11 +327,11 @@ export default function VideoOverlay({ player, immersive, isFullscreen, onToggle
         <div
           className={cx(
             'absolute inset-x-0 bottom-0 flex flex-col',
-            immersive ? 'pb-[max(10px,env(safe-area-inset-bottom))]' : 'pb-2.5',
+            immersive ? 'pb-[max(12px,env(safe-area-inset-bottom))]' : 'pb-2.5',
             edgeX
           )}
         >
-          <div className="flex items-center gap-2 text-white">
+          <div className="relative z-10 flex items-center gap-2 text-white">
             <span className="text-xs sm:text-[13px] font-medium tabular-nums">
               {formatTime(status.current)}
               <span className="text-white/60"> / {formatTime(status.duration)}</span>
@@ -326,6 +358,30 @@ export default function VideoOverlay({ player, immersive, isFullscreen, onToggle
                 aria-label="Volume"
               />
             </div>
+            {ownPlayer && supportsPictureInPicture() && (
+              <button
+                type="button"
+                {...control(() => togglePictureInPicture(player.engineRef.current?.getElement()))}
+                className="w-10 h-10 flex items-center justify-center rounded-full hover:bg-white/10 active:bg-white/20"
+                aria-label="Picture in picture"
+              >
+                <PictureInPicture2 className="w-5 h-5" />
+              </button>
+            )}
+            {ownPlayer && (
+              <button
+                type="button"
+                {...control(() => setSettingsOpen((open) => !open))}
+                className={cx(
+                  'w-10 h-10 flex items-center justify-center rounded-full hover:bg-white/10 active:bg-white/20',
+                  settingsOpen && 'bg-white/20'
+                )}
+                aria-label="Video settings"
+                aria-expanded={settingsOpen}
+              >
+                <Settings className="w-5 h-5" />
+              </button>
+            )}
             <button
               type="button"
               {...control(() => onToggleFullscreen(!isFullscreen))}
@@ -336,7 +392,7 @@ export default function VideoOverlay({ player, immersive, isFullscreen, onToggle
             </button>
           </div>
           {immersive && (
-            <div data-control className="pt-1">
+            <div data-control className="pt-2">
               <SeekBar
                 variant="overlay"
                 current={status.current}
@@ -344,10 +400,13 @@ export default function VideoOverlay({ player, immersive, isFullscreen, onToggle
                 buffered={status.buffered}
                 onSeek={actions.seek}
                 onScrubChange={(v) => setScrubbing(v != null)}
+                previews={track?.previews}
               />
             </div>
           )}
         </div>
+
+        {settingsOpen && ownPlayer && <PlayerSettings player={player} />}
       </div>
 
       {/* Buffering indicator while controls are hidden */}
@@ -368,6 +427,7 @@ export default function VideoOverlay({ player, immersive, isFullscreen, onToggle
             onSeek={actions.seek}
             onScrubChange={(v) => setScrubbing(v != null)}
             hideThumb={!showControls}
+            previews={track?.previews}
           />
         </div>
       )}

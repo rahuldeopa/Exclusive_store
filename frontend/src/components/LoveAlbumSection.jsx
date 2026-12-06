@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
@@ -13,6 +13,7 @@ import {
 import AlbumPlayer from './album/AlbumPlayer';
 import { usePlayer } from './album/usePlayer';
 import { buildLoveAlbum } from './album/albums';
+import { copyToClipboard } from './album/utils';
 
 export default function LoveAlbumSection({ initialContent, passcode = 'LOVE' }) {
   const [hoveredTrack, setHoveredTrack] = useState(null);
@@ -126,16 +127,22 @@ export default function LoveAlbumSection({ initialContent, passcode = 'LOVE' }) 
   const player = usePlayer(album);
   const activeTrack = player.track ? tracks[player.trackIndex] : null;
 
+  // Wake the backend now so the first track doesn't wait for it to start up.
+  useEffect(() => {
+    fetch(`${API_BASE}/health`).catch(() => {});
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   const handlePlay = (track, mode = 'audio') => {
     player.actions.playTrack(tracks.findIndex(t => t.num === track.num), { mode });
   };
 
   const handleShare = () => {
     const currentUrl = window.location.origin + window.location.pathname + `?passcode=${encodeURIComponent(passcode)}`;
-    navigator.clipboard.writeText(currentUrl).then(() => {
+    copyToClipboard(currentUrl).then(() => {
       setCopiedLink(true);
       setTimeout(() => setCopiedLink(false), 2500);
-    });
+    }).catch((err) => console.error('Could not copy the link:', err));
   };
 
   // Animated EQ Bars
@@ -154,7 +161,7 @@ export default function LoveAlbumSection({ initialContent, passcode = 'LOVE' }) 
 
   return (
     <div
-      className="w-full min-h-screen bg-[#050204] text-white font-sans selection:bg-[#ff4d6d]/40 selection:text-white pb-36 select-none relative overflow-x-hidden"
+      className="w-full min-h-screen bg-[#050204] text-white font-sans selection:bg-[#ff4d6d]/40 selection:text-white pb-[calc(7rem+env(safe-area-inset-bottom))] select-none relative overflow-x-hidden"
       onContextMenu={(e) => e.preventDefault()}
     >
       {/* Cinematic Ambient Atmosphere */}
@@ -168,16 +175,17 @@ export default function LoveAlbumSection({ initialContent, passcode = 'LOVE' }) 
       </div>
 
       {/* Hero Section */}
-      <div className="relative pt-24 sm:pt-32 pb-14 px-6 sm:px-8 md:px-12 lg:px-16 max-w-7xl mx-auto">
-        <div className="flex flex-col md:flex-row items-center md:items-end gap-8 md:gap-12">
+      <div className="relative pt-8 sm:pt-12 md:pt-16 pb-10 sm:pb-14 pl-[max(1.25rem,env(safe-area-inset-left))] pr-[max(1.25rem,env(safe-area-inset-right))] sm:px-8 md:px-12 lg:px-16 [@media(orientation:landscape)_and_(max-height:540px)]:pt-4 [@media(orientation:landscape)_and_(max-height:540px)]:pb-6 max-w-7xl mx-auto">
+        <div className="flex flex-col md:flex-row [@media(orientation:landscape)_and_(max-height:540px)]:flex-row items-center md:items-end [@media(orientation:landscape)_and_(max-height:540px)]:items-center gap-6 sm:gap-8 md:gap-12 [@media(orientation:landscape)_and_(max-height:540px)]:gap-6">
           {/* Album Cover Art */}
           <motion.div
             initial={{ opacity: 0, scale: 0.9, y: 30 }}
             animate={{ opacity: 1, scale: 1, y: 0 }}
             transition={{ duration: 0.8, ease: [0.16, 1, 0.3, 1] }}
-            className="relative group shrink-0"
+            className="relative group shrink-0 cursor-pointer"
+            onClick={() => handlePlay(tracks[0])}
           >
-            <div className="w-64 h-64 sm:w-72 sm:h-72 md:w-80 md:h-80 rounded-2xl overflow-hidden bg-black/90 shadow-[0_25px_60px_-12px_rgba(230,57,86,0.3),0_0_80px_-20px_rgba(212,175,55,0.2)] border border-[#ff4d6d]/20 relative">
+            <div className="w-56 h-56 sm:w-64 sm:h-64 md:w-72 md:h-72 lg:w-80 lg:h-80 [@media(orientation:landscape)_and_(max-height:540px)]:w-40 [@media(orientation:landscape)_and_(max-height:540px)]:h-40 rounded-2xl overflow-hidden bg-black/90 shadow-[0_25px_60px_-12px_rgba(230,57,86,0.3),0_0_80px_-20px_rgba(212,175,55,0.2)] border border-[#ff4d6d]/20 relative">
               <img
                 src={albumCoverUrl}
                 alt="Love is Blind 2026"
@@ -188,8 +196,13 @@ export default function LoveAlbumSection({ initialContent, passcode = 'LOVE' }) 
               {/* Play Overlay Button on hover */}
               <div className="absolute inset-0 flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity duration-300 bg-black/30 backdrop-blur-[2px]">
                 <button
-                  onClick={() => handlePlay(tracks[0])}
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    handlePlay(tracks[0]);
+                  }}
                   className="w-16 h-16 rounded-full bg-[#ff4d6d] text-white flex items-center justify-center shadow-[0_0_30px_rgba(255,77,109,0.7)] hover:scale-110 active:scale-95 transition-transform"
+                  aria-label="Play album"
                 >
                   <Play className="w-7 h-7 fill-current ml-1" />
                 </button>
@@ -205,11 +218,11 @@ export default function LoveAlbumSection({ initialContent, passcode = 'LOVE' }) 
             initial={{ opacity: 0, y: 20 }}
             animate={{ opacity: 1, y: 0 }}
             transition={{ duration: 0.8, delay: 0.2, ease: [0.16, 1, 0.3, 1] }}
-            className="flex flex-col gap-3 md:gap-4 text-center md:text-left flex-1"
+            className="flex flex-col gap-2.5 sm:gap-3 md:gap-4 text-center md:text-left [@media(orientation:landscape)_and_(max-height:540px)]:text-left flex-1 min-w-0"
           >
             {/* Badges */}
-            <div className="flex flex-wrap items-center gap-2 justify-center md:justify-start">
-              <span className="text-[10px] font-bold uppercase tracking-[0.3em] text-[#ff4d6d] px-3.5 py-1 rounded-full border border-[#ff4d6d]/30 bg-[#ff4d6d]/10 backdrop-blur-md">
+            <div className="flex flex-wrap items-center gap-2 justify-center md:justify-start [@media(orientation:landscape)_and_(max-height:540px)]:justify-start">
+              <span className="text-[10px] font-bold uppercase tracking-[0.25em] sm:tracking-[0.3em] text-[#ff4d6d] px-3 py-1 sm:px-3.5 rounded-full border border-[#ff4d6d]/30 bg-[#ff4d6d]/10 backdrop-blur-md">
                 Official Studio Album
               </span>
               <span className="text-[10px] font-semibold tracking-wider text-[#d4af37] px-3 py-1 rounded-full border border-[#d4af37]/30 bg-[#d4af37]/5">
@@ -218,17 +231,17 @@ export default function LoveAlbumSection({ initialContent, passcode = 'LOVE' }) 
             </div>
 
             {/* Album Title */}
-            <h1 className="text-4xl sm:text-5xl md:text-6xl lg:text-7xl font-light font-serif tracking-tight leading-[1.05] text-white">
+            <h1 className="text-3xl sm:text-5xl md:text-6xl lg:text-7xl [@media(orientation:landscape)_and_(max-height:540px)]:text-3xl font-light font-serif tracking-tight leading-[1.05] text-white">
               Love is Blind <span className="text-[#ff4d6d] italic font-sans font-bold">2026</span>
             </h1>
 
             {/* Artists */}
-            <p className="text-lg md:text-xl font-medium text-white/90 tracking-wide">
+            <p className="text-base sm:text-lg md:text-xl [@media(orientation:landscape)_and_(max-height:540px)]:text-base font-medium text-white/90 tracking-wide">
               J.A.S.E, Amina, Arion, Chikorus YL
             </p>
 
             {/* Project Details */}
-            <div className="flex flex-wrap items-center gap-2.5 text-xs sm:text-sm text-[#888] font-medium justify-center md:justify-start mt-1">
+            <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs sm:text-sm text-[#888] font-medium justify-center md:justify-start [@media(orientation:landscape)_and_(max-height:540px)]:justify-start mt-0.5">
               <span className="text-[#bbb]">Directed by J.A.S.E. (Follow God 8)</span>
               <span className="text-[#555]">•</span>
               <span className="text-[#bbb]">JASP Publishing Inc.</span>
@@ -239,27 +252,31 @@ export default function LoveAlbumSection({ initialContent, passcode = 'LOVE' }) 
             </div>
 
             {/* Quick Actions Bar */}
-            <div className="flex flex-wrap items-center gap-4 justify-center md:justify-start mt-4 pt-2">
+            <div className="flex flex-wrap items-center gap-2.5 sm:gap-4 justify-center md:justify-start [@media(orientation:landscape)_and_(max-height:540px)]:justify-start mt-2 sm:mt-4 pt-1 sm:pt-2">
               <button
+                type="button"
                 onClick={() => handlePlay(tracks[0])}
-                className="px-8 py-3.5 rounded-full bg-gradient-to-r from-[#ff4d6d] to-[#e63956] text-white font-semibold text-sm tracking-wide shadow-[0_6px_25px_rgba(255,77,109,0.4)] hover:shadow-[0_8px_35px_rgba(255,77,109,0.6)] hover:scale-105 active:scale-95 transition-all flex items-center gap-2.5"
+                className="px-6 py-3 sm:px-8 sm:py-3.5 [@media(orientation:landscape)_and_(max-height:540px)]:px-5 [@media(orientation:landscape)_and_(max-height:540px)]:py-2.5 rounded-full bg-gradient-to-r from-[#ff4d6d] to-[#e63956] text-white font-semibold text-sm tracking-wide shadow-[0_6px_25px_rgba(255,77,109,0.4)] hover:shadow-[0_8px_35px_rgba(255,77,109,0.6)] hover:scale-105 active:scale-95 transition-all flex items-center gap-2"
               >
                 <Play className="w-4 h-4 fill-current" />
                 <span>Play Album</span>
               </button>
 
               <button
+                type="button"
                 onClick={() => handlePlay(tracks[0], 'video')}
-                className="px-6 py-3.5 rounded-full bg-white/[0.06] hover:bg-white/[0.12] border border-white/10 hover:border-[#ff4d6d]/40 text-white font-medium text-sm transition-all duration-300 flex items-center gap-2 active:scale-95 backdrop-blur-md"
+                className="px-5 py-3 sm:px-6 sm:py-3.5 [@media(orientation:landscape)_and_(max-height:540px)]:px-4 [@media(orientation:landscape)_and_(max-height:540px)]:py-2.5 rounded-full bg-white/[0.06] hover:bg-white/[0.12] border border-white/10 hover:border-[#ff4d6d]/40 text-white font-medium text-sm transition-all duration-300 flex items-center gap-2 active:scale-95 backdrop-blur-md"
               >
                 <Film className="w-4 h-4 text-[#ff4d6d]" />
                 <span>Watch Videos</span>
               </button>
 
               <button
+                type="button"
                 onClick={handleShare}
-                className="p-3.5 rounded-full bg-white/[0.04] hover:bg-white/[0.08] border border-white/10 text-[#aaa] hover:text-white transition-all duration-200"
+                className="p-3 sm:p-3.5 [@media(orientation:landscape)_and_(max-height:540px)]:p-2.5 rounded-full bg-white/[0.04] hover:bg-white/[0.08] border border-white/10 text-[#aaa] hover:text-white transition-all duration-200"
                 title="Copy share link with passcode"
+                aria-label="Copy share link with passcode"
               >
                 {copiedLink ? <Check className="w-4 h-4 text-green-400" /> : <Share2 className="w-4 h-4" />}
               </button>
@@ -269,9 +286,9 @@ export default function LoveAlbumSection({ initialContent, passcode = 'LOVE' }) 
       </div>
 
       {/* Tracklist Container */}
-      <div className="px-4 sm:px-6 md:px-10 lg:px-14 max-w-7xl mx-auto">
+      <div className="relative pl-[max(0.75rem,env(safe-area-inset-left))] pr-[max(0.75rem,env(safe-area-inset-right))] sm:px-6 md:px-10 lg:px-14 max-w-7xl mx-auto">
         {/* Tracklist Table Header */}
-        <div className="grid grid-cols-[36px_1fr_auto] sm:grid-cols-[44px_1fr_120px_auto] gap-3 sm:gap-4 px-4 sm:px-6 py-3.5 text-[11px] text-[#666] border-b border-white/[0.06] mb-3 uppercase tracking-[0.2em] font-semibold">
+        <div className="grid grid-cols-[28px_1fr_auto] sm:grid-cols-[44px_1fr_120px_auto] gap-2.5 sm:gap-4 px-3 sm:px-6 py-3.5 text-[11px] text-[#666] border-b border-white/[0.06] mb-3 uppercase tracking-[0.2em] font-semibold">
           <div className="text-right">#</div>
           <div>Title & Credits</div>
           <div className="hidden sm:block text-center">Format</div>
@@ -293,7 +310,7 @@ export default function LoveAlbumSection({ initialContent, passcode = 'LOVE' }) 
                 onClick={() => handlePlay(track, 'audio')}
                 onMouseEnter={() => setHoveredTrack(track.num)}
                 onMouseLeave={() => setHoveredTrack(null)}
-                className={`grid grid-cols-[36px_1fr_auto] sm:grid-cols-[44px_1fr_120px_auto] gap-3 sm:gap-4 px-4 sm:px-6 py-4 rounded-xl cursor-pointer transition-all duration-200 group relative border ${
+                className={`grid grid-cols-[28px_1fr_auto] sm:grid-cols-[44px_1fr_120px_auto] gap-2.5 sm:gap-4 px-3 sm:px-6 py-3.5 sm:py-4 rounded-xl cursor-pointer transition-all duration-200 group relative border ${
                   isActive
                     ? 'bg-gradient-to-r from-[#ff4d6d]/15 via-white/[0.04] to-transparent border-[#ff4d6d]/30 shadow-[0_4px_20px_rgba(255,77,109,0.15)]'
                     : 'border-transparent hover:bg-white/[0.04] hover:border-white/[0.06]'
@@ -333,6 +350,18 @@ export default function LoveAlbumSection({ initialContent, passcode = 'LOVE' }) 
                   <span className="text-[12.5px] sm:text-[13px] text-[#777] group-hover:text-[#aaa] transition-colors duration-200 truncate mt-0.5">
                     {track.credits}
                   </span>
+                  {track.videoId && (
+                    <div className="flex sm:hidden items-center gap-1.5 mt-2" onClick={(e) => e.stopPropagation()}>
+                      <button
+                        type="button"
+                        onClick={() => handlePlay(track, 'video')}
+                        className="shrink-0 inline-flex items-center gap-1 h-7 px-2.5 rounded-full text-[11px] font-semibold bg-[#ff4d6d]/15 active:bg-[#ff4d6d]/25 text-[#ff4d6d] border border-[#ff4d6d]/30 transition-colors"
+                        aria-label={`Play video for ${track.title}`}
+                      >
+                        <Film className="w-3 h-3" /> Video
+                      </button>
+                    </div>
+                  )}
                 </div>
 
                 {/* Video / Audio badges */}
@@ -365,15 +394,15 @@ export default function LoveAlbumSection({ initialContent, passcode = 'LOVE' }) 
       </div>
 
       {/* Decorative Divider */}
-      <div className="max-w-7xl mx-auto px-6 sm:px-10 lg:px-14 my-16">
+      <div className="relative max-w-7xl mx-auto pl-[max(1.25rem,env(safe-area-inset-left))] pr-[max(1.25rem,env(safe-area-inset-right))] sm:px-10 lg:px-14 my-12 sm:my-16">
         <div className="relative h-px">
           <div className="absolute inset-0 bg-gradient-to-r from-transparent via-[#ff4d6d]/20 to-transparent" />
         </div>
       </div>
 
       {/* Verbatim Copyright & Credits Section */}
-      <div className="px-6 sm:px-10 lg:px-14 max-w-7xl mx-auto">
-        <div className="glass-panel rounded-2xl p-8 sm:p-10 border border-white/[0.06] bg-black/40 backdrop-blur-xl relative overflow-hidden">
+      <div className="relative pl-[max(1rem,env(safe-area-inset-left))] pr-[max(1rem,env(safe-area-inset-right))] sm:px-10 lg:px-14 max-w-7xl mx-auto">
+        <div className="glass-panel rounded-2xl p-6 sm:p-8 md:p-10 border border-white/[0.06] bg-black/40 backdrop-blur-xl relative overflow-hidden">
           {/* Subtle gold watermark emblem */}
           <div className="absolute top-0 right-0 -mr-10 -mt-10 w-48 h-48 bg-[#d4af37]/5 rounded-full blur-2xl pointer-events-none" />
 

@@ -79,13 +79,49 @@ export function exitFullscreen() {
 
 export const safeFileName = (name) => (name || 'track').replace(/[^\w\s-]/gi, '_').trim();
 
+export const supportsPictureInPicture = () => typeof document !== 'undefined' && (
+  document.pictureInPictureEnabled
+  || 'webkitSetPresentationMode' in HTMLVideoElement.prototype
+);
+
+export function togglePictureInPicture(video) {
+  if (!video) return;
+  if (document.pictureInPictureElement) {
+    document.exitPictureInPicture().catch(() => {});
+  } else if (video.requestPictureInPicture) {
+    video.requestPictureInPicture().catch((err) => console.error('Picture in picture failed:', err));
+  } else {
+    video.webkitSetPresentationMode?.(video.webkitPresentationMode === 'picture-in-picture' ? 'inline' : 'picture-in-picture');
+  }
+}
+
 /**
  * Runs a track download. Strategies:
  *  - link:     native <a download> navigation (server sends Content-Disposition)
  *  - blob:     fetch first so we can surface failures, then save the blob
  *  - external: open a helper page in a new tab
  */
-export async function runDownload({ href, filename, strategy = 'link' }) {
+/** Copies text, falling back for browsers or pages where the Clipboard API is unavailable. */
+export async function copyToClipboard(text) {
+  try {
+    await navigator.clipboard.writeText(text);
+    return;
+  } catch {
+    // fall through to the older method
+  }
+  const field = document.createElement('textarea');
+  field.value = text;
+  field.setAttribute('readonly', '');
+  field.style.cssText = 'position:fixed;top:0;left:0;opacity:0;';
+  document.body.appendChild(field);
+  field.select();
+  field.setSelectionRange(0, text.length);
+  const copied = document.execCommand('copy');
+  field.remove();
+  if (!copied) throw new Error('Copy was blocked by the browser');
+}
+
+export async function runDownload({ href, filename, strategy = 'link', onProgress }) {
   if (strategy === 'external') {
     window.open(href, '_blank', 'noopener');
     return;
@@ -96,10 +132,31 @@ export async function runDownload({ href, filename, strategy = 'link' }) {
     if (!response.ok) throw new Error(`Download failed: ${response.status}`);
     const disposition = response.headers.get('Content-Disposition');
     const match = disposition?.match(/filename="?([^";\n]+)"?/);
-    const blob = await response.blob();
+    const total = parseInt(response.headers.get('Content-Length') || '0', 10) || 0;
+    let blob;
+    if (response.body?.getReader && total > 0 && onProgress) {
+      const reader = response.body.getReader();
+      const chunks = [];
+      let received = 0;
+      let lastPct = -1;
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        chunks.push(value);
+        received += value.byteLength;
+        const pct = Math.min(100, Math.round((received / total) * 100));
+        if (pct !== lastPct) {
+          lastPct = pct;
+          onProgress(pct);
+        }
+      }
+      blob = new Blob(chunks, { type: response.headers.get('Content-Type') || 'application/octet-stream' });
+    } else {
+      blob = await response.blob();
+    }
     const url = URL.createObjectURL(blob);
     triggerAnchor(url, match?.[1] || filename);
-    setTimeout(() => URL.revokeObjectURL(url), 10_000);
+    setTimeout(() => URL.revokeObjectURL(url), 30_000);
     return;
   }
 

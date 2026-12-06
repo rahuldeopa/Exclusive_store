@@ -1,6 +1,30 @@
 import { useRef, useState } from 'react';
 import { clamp, cx, formatTime } from './utils';
 
+const PREVIEW_WIDTH = 160;
+
+/** One frame cut out of the video's sheets of preview images. */
+function PreviewFrame({ previews, time }) {
+  const { base, stepSeconds, columns, cellWidth, cellHeight } = previews;
+  const framesPerSheet = columns * columns;
+  const frame = Math.floor(time / stepSeconds);
+  const cell = frame % framesPerSheet;
+  const scale = PREVIEW_WIDTH / cellWidth;
+  const height = cellHeight * scale;
+  return (
+    <div
+      className="rounded-md mb-1 bg-black bg-no-repeat"
+      style={{
+        width: PREVIEW_WIDTH,
+        height,
+        backgroundImage: `url("${base}_${Math.floor(frame / framesPerSheet)}.jpg")`,
+        backgroundSize: `${PREVIEW_WIDTH * columns}px auto`,
+        backgroundPosition: `-${(cell % columns) * PREVIEW_WIDTH}px -${Math.floor(cell / columns) * height}px`,
+      }}
+    />
+  );
+}
+
 /**
  * Scrubber with a generous touch target. While dragging, the thumb follows the
  * finger and a time bubble is shown; the seek is committed on release.
@@ -20,9 +44,11 @@ export default function SeekBar({
   className,
   label = 'Seek',
   hideThumb = false,
+  previews = null,
 }) {
   const trackRef = useRef(null);
   const [scrub, setScrub] = useState(null);
+  const [hover, setHover] = useState(null);
   const interactive = variant !== 'mini' && duration > 0;
 
   const shown = scrub ?? current;
@@ -47,7 +73,10 @@ export default function SeekBar({
   };
 
   const onPointerMove = (e) => {
-    if (scrub == null) return;
+    if (scrub == null) {
+      if (previews && interactive && e.pointerType === 'mouse') setHover(timeAt(e.clientX));
+      return;
+    }
     e.stopPropagation();
     update(timeAt(e.clientX));
   };
@@ -73,12 +102,15 @@ export default function SeekBar({
 
   const dragging = scrub != null;
   const thin = variant === 'overlay' || variant === 'mini';
+  const bubbleTime = scrub ?? hover;
+  const bubbleHalfWidth = previews ? PREVIEW_WIDTH / 2 + 8 : 24;
+  const bubblePct = duration > 0 && bubbleTime != null ? clamp((bubbleTime / duration) * 100, 0, 100) : 0;
 
   return (
     <div
       className={cx(
         'relative w-full select-none touch-none group/seek',
-        variant === 'mini' ? 'h-0.5' : variant === 'overlay' ? 'h-6 -my-2.5' : 'h-8',
+        variant === 'mini' ? 'h-0.5' : variant === 'overlay' ? 'h-8 -my-2' : 'h-8',
         interactive && 'cursor-pointer',
         className
       )}
@@ -86,6 +118,7 @@ export default function SeekBar({
       onPointerMove={onPointerMove}
       onPointerUp={finish}
       onPointerCancel={() => update(null)}
+      onPointerLeave={() => setHover(null)}
       onClick={(e) => e.stopPropagation()}
       role={interactive ? 'slider' : 'progressbar'}
       tabIndex={interactive ? 0 : -1}
@@ -119,12 +152,13 @@ export default function SeekBar({
         />
       )}
 
-      {dragging && (
+      {bubbleTime != null && (
         <div
-          className="absolute bottom-full mb-2 -translate-x-1/2 px-2 py-1 rounded-md bg-black/85 text-white text-xs font-semibold tabular-nums pointer-events-none whitespace-nowrap"
-          style={{ left: `clamp(24px, ${pct}%, calc(100% - 24px))` }}
+          className="absolute bottom-full mb-2 -translate-x-1/2 p-1 rounded-md bg-black/85 text-white text-xs font-semibold tabular-nums text-center pointer-events-none whitespace-nowrap"
+          style={{ left: `clamp(${bubbleHalfWidth}px, ${bubblePct}%, calc(100% - ${bubbleHalfWidth}px))` }}
         >
-          {formatTime(scrub)}
+          {previews && <PreviewFrame previews={previews} time={bubbleTime} />}
+          <span className="px-1">{formatTime(bubbleTime)}</span>
         </div>
       )}
     </div>

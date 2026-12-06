@@ -19,11 +19,20 @@ type CreateContentInput = {
 };
 
 export async function createContentSetService(input: CreateContentInput) {
+  const cleanCode = input.code.trim();
+  const existing = await prisma.accessCode.findFirst({
+    where: { code: { equals: cleanCode, mode: 'insensitive' } },
+    select: { id: true },
+  });
+  if (existing) {
+    throw { status: 409, message: 'An access code with this name already exists (case-insensitive)' };
+  }
+
   return prisma.$transaction(async (tx) => {
     // 1️⃣ Create access code
     const accessCode = await tx.accessCode.create({
       data: {
-        code: input.code,
+        code: cleanCode,
         expiresAt: input.expiresAt ? new Date(input.expiresAt) : null,
       },
     });

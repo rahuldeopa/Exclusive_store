@@ -23,8 +23,14 @@ export default function Landing() {
   const [mediaContent, setMediaContent] = useState(null);
   const [passcode, setPasscode] = useState(initialPasscode);
 
+  const normalizedPasscode = passcode?.trim().toUpperCase() || '';
+
+  const isPainAlbum =
+    normalizedPasscode === 'PAIN' ||
+    mediaContent?.id === 6;
+
   const isLoveAlbum =
-    ['LOVE', 'LOVE2026', 'LIB2026', 'LOVEISBLIND'].includes(passcode?.toUpperCase()) ||
+    ['LOVE', 'LOVE2026', 'LIB2026', 'LOVEISBLIND'].includes(normalizedPasscode) ||
     mediaContent?.title?.toLowerCase()?.includes('love is blind') ||
     mediaContent?.id === 7;
 
@@ -68,31 +74,31 @@ export default function Landing() {
             {/* Header - Light premium theme */}
             <header className="sticky top-0 z-50 w-full backdrop-blur-xl bg-white/80 dark:bg-[#0a0a0a]/80 border-b border-[#e5e5e5] dark:border-[#2a2a2a] shadow-sm transition-colors duration-500">
               <motion.div
-                className="max-w-7xl mx-auto px-6 md:px-8 py-5 flex items-center justify-between"
+                className="max-w-7xl mx-auto pl-[max(1rem,env(safe-area-inset-left))] pr-[max(1rem,env(safe-area-inset-right))] sm:px-6 md:px-8 py-3 sm:py-4 [@media(orientation:landscape)_and_(max-height:540px)]:py-2 flex items-center justify-between gap-3"
                 initial={{ opacity: 0, y: -10, scale: 0.95 }}
                 animate={{ opacity: 1, y: 0, scale: 1 }}
                 transition={{ delay: 0.3, duration: 0.6 }}
               >
                 {/* Logo/Brand */}
-                <div className="flex items-center gap-4">
+                <div className="flex items-center gap-3 sm:gap-4 min-w-0">
                   <motion.div
-                    className="w-10 h-10 rounded-xl bg-[#ff6b35]/10 border border-[#ff6b35]/20 flex items-center justify-center shadow-md shadow-[#ff6b35]/10"
+                    className="w-9 h-9 sm:w-10 sm:h-10 shrink-0 rounded-xl bg-[#ff6b35]/10 border border-[#ff6b35]/20 flex items-center justify-center shadow-md shadow-[#ff6b35]/10"
                     animate={{ rotate: [0, 5, -5, 0] }}
                     transition={{ duration: 3, repeat: Infinity, ease: 'easeInOut' }}
                   >
-                    <Music className="w-5 h-5 text-[#ff6b35]" />
+                    <Music className="w-4 h-4 sm:w-5 sm:h-5 text-[#ff6b35]" />
                   </motion.div>
-                  <div>
-                    <h1 className="text-xl md:text-2xl font-light font-serif text-[#0a0a0a] dark:text-[#f5f3f0] tracking-tight">
+                  <div className="min-w-0">
+                    <h1 className="text-lg sm:text-xl md:text-2xl font-light font-serif text-[#0a0a0a] dark:text-[#f5f3f0] tracking-tight truncate">
                       Premium Collection
                     </h1>
-                    <p className="text-[#888888] text-[10px] uppercase tracking-[0.2em] font-bold">Limited Edition</p>
+                    <p className="text-[#888888] text-[9px] sm:text-[10px] uppercase tracking-[0.2em] font-bold">Limited Edition</p>
                   </div>
                 </div>
 
                 {/* Lock Button */}
                 <motion.button
-                  className="group px-5 py-2.5 bg-white dark:bg-[#1a1a1a] border border-[#e5e5e5] dark:border-[#2a2a2a] hover:border-[#ff6b35]/50 hover:bg-slate-50 dark:hover:bg-[#2d2d2d] text-[#888888] hover:text-[#0a0a0a] dark:hover:text-[#f5f3f0] transition-all duration-300 uppercase text-xs tracking-widest font-bold rounded-xl flex items-center gap-2 shadow-sm"
+                  className="group shrink-0 px-3.5 py-2 sm:px-5 sm:py-2.5 bg-white dark:bg-[#1a1a1a] border border-[#e5e5e5] dark:border-[#2a2a2a] hover:border-[#ff6b35]/50 hover:bg-slate-50 dark:hover:bg-[#2d2d2d] text-[#888888] hover:text-[#0a0a0a] dark:hover:text-[#f5f3f0] transition-all duration-300 uppercase text-[11px] sm:text-xs tracking-widest font-bold rounded-xl flex items-center gap-1.5 sm:gap-2 shadow-sm"
                   onClick={handleLock}
                   title="Re-lock content"
                   initial={{ opacity: 0, x: 20 }}
@@ -101,14 +107,14 @@ export default function Landing() {
                   whileHover={{ scale: 1.05 }}
                   whileTap={{ scale: 0.95 }}
                 >
-                  <Lock className="w-4 h-4" />
+                  <Lock className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
                   <span>Lock</span>
                 </motion.button>
               </motion.div>
             </header>
 
             {/* Generic Hero Section - Only shown for MUSIC or when no specific immersive experience is active and not PAIN / LOVE album */}
-            {mediaContent?.type === 'MUSIC' && passcode?.toUpperCase() !== 'PAIN' && !isLoveAlbum && (
+            {mediaContent?.type === 'MUSIC' && !isPainAlbum && !isLoveAlbum && (
               <section className="relative w-full py-24 overflow-hidden ">
                 {/* Background decorations */}
                 <div className="absolute inset-0 opacity-20 pointer-events-none">
@@ -212,10 +218,10 @@ export default function Landing() {
             )}
 
             {/* Experience Dispatcher */}
-            {passcode?.toUpperCase() === 'PAIN' ? (
-              <PainAlbumSection initialContent={mediaContent} passcode={passcode} />
+            {isPainAlbum ? (
+              <PainAlbumSection initialContent={mediaContent} passcode={normalizedPasscode || passcode} />
             ) : isLoveAlbum ? (
-              <LoveAlbumSection initialContent={mediaContent} passcode={passcode} />
+              <LoveAlbumSection initialContent={mediaContent} passcode={normalizedPasscode || passcode} />
             ) : mediaContent?.type === 'AUDIOBOOK' ? (
               <AudiobookSection initialContent={mediaContent} passcode={passcode} />
             ) : mediaContent?.type === 'SHORT_FILM' ? (

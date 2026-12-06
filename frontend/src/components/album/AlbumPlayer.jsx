@@ -20,6 +20,7 @@ import {
 import MediaStage from './MediaStage';
 import SeekBar from './SeekBar';
 import { CoverArt, DownloadButtons, EqBars, ModeSwitch, VideoThumb } from './parts';
+import { PLAYBACK_RATES } from './usePlayer';
 import {
   PHONE_LANDSCAPE_QUERY,
   WIDE_QUERY,
@@ -166,6 +167,11 @@ export default function AlbumPlayer({ player, onShare, shareState }) {
       const tag = e.target?.tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA' || e.target?.isContentEditable) return;
       const key = e.key.toLowerCase();
+      const stepRate = (direction) => {
+        if (player.source?.type !== 'html5') return;
+        const next = PLAYBACK_RATES[PLAYBACK_RATES.indexOf(player.rate) + direction];
+        if (next) actions.setRate(next);
+      };
       const handled = {
         ' ': actions.toggle,
         k: actions.toggle,
@@ -173,6 +179,8 @@ export default function AlbumPlayer({ player, onShare, shareState }) {
         l: () => actions.seekBy(10),
         arrowleft: () => actions.seekBy(-5),
         arrowright: () => actions.seekBy(5),
+        '<': () => stepRate(-1),
+        '>': () => stepRate(1),
         m: actions.toggleMute,
         n: actions.next,
         p: actions.prev,
@@ -187,7 +195,7 @@ export default function AlbumPlayer({ player, onShare, shareState }) {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [view, actions, isVideo, expanded, fullscreenActive, toggleFullscreen, minimize]);
+  }, [view, actions, player.source, player.rate, isVideo, expanded, fullscreenActive, toggleFullscreen, minimize]);
 
   // ---------- small enter animation when switching between mini / expanded ----------
   const lastView = useRef(view);
@@ -322,10 +330,10 @@ const LAYOUT = {
     topBar: !isVideo,
     stageWrap: isVideo
       ? 'relative shrink-0 w-full bg-black pt-[env(safe-area-inset-top)]'
-      : 'px-6 pt-2 pb-6 flex justify-center',
+      : 'px-5 sm:px-6 pt-2 pb-4 sm:pb-6 flex justify-center',
     stage: isVideo
-      ? 'relative w-full aspect-video max-h-[45vh] mx-auto'
-      : 'relative w-full max-w-[min(100%,44vh,440px)] aspect-square rounded-2xl overflow-hidden shadow-[0_24px_60px_-12px_rgba(0,0,0,0.75)]',
+      ? 'relative w-full aspect-video max-h-[45dvh] mx-auto'
+      : 'relative w-full max-w-[min(100%,44dvh,440px)] aspect-square rounded-2xl overflow-hidden shadow-[0_24px_60px_-12px_rgba(0,0,0,0.75)]',
     details: isVideo
       ? 'flex-1 min-h-0 overflow-y-auto overscroll-contain pb-[calc(1.5rem+env(safe-area-inset-bottom))]'
       : 'pb-[calc(2rem+env(safe-area-inset-bottom))]',
@@ -335,9 +343,9 @@ const LAYOUT = {
     frame: 'relative h-full',
     primary: 'h-full flex items-stretch',
     topBar: false,
-    stageWrap: 'h-full shrink-0 flex items-center pl-[max(1.25rem,env(safe-area-inset-left))] py-5',
-    stage: 'relative h-full max-h-[340px] aspect-square rounded-xl overflow-hidden shadow-[0_20px_50px_-12px_rgba(0,0,0,0.8)]',
-    details: 'flex-1 min-w-0 h-full overflow-y-auto overscroll-contain pr-[max(0.5rem,env(safe-area-inset-right))] pb-6',
+    stageWrap: 'h-full shrink-0 flex items-center pl-[max(1rem,env(safe-area-inset-left))] py-4',
+    stage: 'relative w-[min(calc(100dvh-2rem),38vw,320px)] aspect-square rounded-xl overflow-hidden shadow-[0_20px_50px_-12px_rgba(0,0,0,0.8)]',
+    details: 'flex-1 min-w-0 h-full overflow-y-auto overscroll-contain pr-[max(0.75rem,env(safe-area-inset-right))] pb-[max(1.25rem,env(safe-area-inset-bottom))]',
   }),
   wide: (isVideo) => ({
     root: PANEL,
@@ -361,7 +369,7 @@ const LAYOUT = {
   }),
   mini: (isVideo) => ({
     root: cx(
-      'fixed z-[70] text-white left-2 right-2 sm:left-auto sm:right-4 sm:w-[420px]',
+      'fixed z-[70] text-white left-[max(0.5rem,env(safe-area-inset-left))] right-[max(0.5rem,env(safe-area-inset-right))] sm:left-auto sm:right-[max(1rem,env(safe-area-inset-right))] sm:w-[420px]',
       'bottom-[calc(0.5rem+env(safe-area-inset-bottom))] h-16 rounded-2xl overflow-hidden',
       'bg-[#1c1a21]/95 backdrop-blur-xl border border-white/10 shadow-[0_16px_40px_rgba(0,0,0,0.6)] touch-none'
     ),
@@ -398,7 +406,7 @@ function TopBar({ player, onMinimize, showSwitch, compact = false }) {
     <div
       className={cx(
         'relative z-10 flex items-center gap-2',
-        compact ? 'pt-3 pb-1' : cx('pt-[max(0.75rem,env(safe-area-inset-top))] pb-2', SAFE_X)
+        compact ? 'pt-3 pb-1 px-5 sm:px-6' : cx('pt-[max(0.75rem,env(safe-area-inset-top))] pb-2', SAFE_X)
       )}
     >
       <button

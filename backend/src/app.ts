@@ -37,6 +37,7 @@ app.use(express.json());
 
 import bookRoutes from './routes/book.routes';
 import downloadRoutes from './routes/download.routes';
+import streamRoutes from './routes/stream.routes';
 
 app.use('/api/auth', authRoutes);
 app.use('/api/admin', adminRoutes);
@@ -44,6 +45,7 @@ app.use('/api/content', contentRoutes);
 app.use('/api/upload', uploadRoutes);
 app.use('/api/book', bookRoutes);
 app.use('/api/download', downloadRoutes);
+app.use('/api/stream', streamRoutes);
 
 app.get('/health', (req, res) => {
   res.status(200).json({ status: 'ok', timestamp: new Date().toISOString() });

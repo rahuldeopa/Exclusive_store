@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
@@ -15,12 +15,28 @@ import { usePlayer } from './album/usePlayer';
 import { DownloadButtons } from './album/parts';
 import { buildPainAlbum, PainCover } from './album/albums';
 import { warmUpYouTube } from './album/engines/YouTubeEngine';
+import { warmUpHls } from './album/engines/Html5Engine';
+import { copyToClipboard } from './album/utils';
+
+const API_BASE = import.meta.env.VITE_API_BASE_URL || 'http://localhost:4000';
+
+async function fetchStreams(passcode) {
+  const res = await fetch(`${API_BASE}/api/stream`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ album: 'pain', passcode }),
+  });
+  if (!res.ok) throw new Error(`Stream links request failed: ${res.status}`);
+  return (await res.json()).data;
+}
 
 export default function PainAlbumSection({ initialContent, passcode = 'PAIN' }) {
   const [hoveredTrack, setHoveredTrack] = useState(null);
   const [copiedLink, setCopiedLink] = useState(false);
+  const [streams, setStreams] = useState(null);
 
-  // Playback comes from YouTube; the Drive IDs are the files behind the Download buttons.
+  // Playback and downloads come from Bunny Stream (with YouTube/Drive as fallbacks).
+  // `protectedVideo` tracks never fall back to YouTube.
   const tracks = [
     { num: 1, title: 'Jah Light in my Soul', credits: 'beat by Workdonebeatz sung by Arion', youtubeId: '-ImqIW1tJ1A', duration: '3:22', driveAudioId: '1H5BB5UyWS9tYVpeKpAjDWUcFoUTW75Kl', driveVideoId: '12Mo3sv5oGKash2eRdSUZSrbLQg4BT_CF' },
     { num: 2, title: 'Elevation', credits: 'beat by Workdonebeatz sung by Chikorus YL', youtubeId: 'k2kFvuuOCZs', duration: '3:13', driveAudioId: '1EfdD288JknKoUgokS7ygFWw-MvYnRYpK', driveVideoId: '1WA-yQUeaaW_LuVddChPCMNmUM6Wj2ZcE' },
@@ -33,21 +49,40 @@ export default function PainAlbumSection({ initialContent, passcode = 'PAIN' }) 
     { num: 9, title: 'Net Worth', credits: 'beat by Workdonebeatz sung by Chikorus YL', youtubeId: 'FjpUIHgRrDc', duration: '2:48', driveAudioId: '1D0gL1S3zQu0cquC1MoIUDdiytvTpy2ds', driveVideoId: '1p50-ZT0pcijkuM2LSK5HUCv30-hHPRmI' },
     { num: 10, title: 'Real Friends', credits: 'beat by Workdonebeatz sung by Chikorus YL', youtubeId: '7cNq-GVlw6E', duration: '3:59', driveAudioId: '1vpRtLTO0IYR1CuzS_iPe3wgXpXxxU2ls', driveVideoId: '1Q4TaKwYjBBhienZIpReEWsgvpue_NzNy' },
     { num: 11, title: 'Mask off', credits: 'beat by Workdonebeatz sung by Amina and Chikorus YL', youtubeId: 'M4kqqcu4dOQ', duration: '2:53', driveAudioId: '16g8LH21wNxsYecQZC8wqQUyVjHlT9OXu', driveVideoId: '1Qaz-zyz2_POM05t8-aUtOUk344f4j3SJ' },
-    { num: 12, title: 'Blessings on the Way (remix)', credits: 'beat by Workdonebeatz sung by Amina and Chikorus YL', youtubeId: 'IzGX936iX1o', duration: '2:23', driveAudioId: '1CBRlEk2UZLhONyBkF7dkeBmBa8PkP6qo', driveVideoId: '10CMrVdB-8AGsuth6sZclj5X19jgZkQoV' }
+    { num: 12, title: 'Blessings on the Way (remix)', credits: 'beat by Workdonebeatz sung by Amina and Chikorus YL', youtubeId: 'IzGX936iX1o', duration: '2:23', driveAudioId: '1CBRlEk2UZLhONyBkF7dkeBmBa8PkP6qo', protectedVideo: true }
   ];
 
   const totalDuration = '39:48';
 
   // YouTube-style player (expanded / mini / fullscreen) driven by this album's tracks
-  const [album] = useState(() => buildPainAlbum(tracks));
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const album = useMemo(() => buildPainAlbum(tracks, streams), [streams]);
   const player = usePlayer(album);
   const activeTrack = player.track ? tracks[player.trackIndex] : null;
 
-  // Fetch YouTube's player code now so the first click doesn't have to wait for it.
+  // Fetch HLS player and Bunny stream links on mount; warm up YouTube only if streams fail.
   useEffect(() => {
-    warmUpYouTube(tracks[0].youtubeId);
+    warmUpHls().catch(() => {});
+    fetchStreams(passcode)
+      .then(setStreams)
+      .catch((err) => {
+        console.error(err);
+        warmUpYouTube(tracks[0].youtubeId);
+      });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [passcode]);
+
+  // Signed links expire, so a page left open gets new ones when a stream stops working.
+  const { error: playerError, actions: playerActions } = player;
+  useEffect(() => {
+    if (!playerError || !streams || Date.now() < streams.expiresAt) return;
+    fetchStreams(passcode)
+      .then((fresh) => {
+        setStreams(fresh);
+        playerActions.play();
+      })
+      .catch((err) => console.error(err));
+  }, [playerError, streams, passcode, playerActions]);
 
   const handlePlay = (track, mode = 'audio') => {
     player.actions.playTrack(tracks.findIndex(t => t.num === track.num), { mode });
@@ -55,10 +90,10 @@ export default function PainAlbumSection({ initialContent, passcode = 'PAIN' }) 
 
   const handleShare = () => {
     const currentUrl = window.location.origin + window.location.pathname + `?passcode=${encodeURIComponent(passcode)}`;
-    navigator.clipboard.writeText(currentUrl).then(() => {
+    copyToClipboard(currentUrl).then(() => {
       setCopiedLink(true);
       setTimeout(() => setCopiedLink(false), 2500);
-    });
+    }).catch((err) => console.error('Could not copy the link:', err));
   };
 
   // Animated EQ Bars
@@ -77,7 +112,7 @@ export default function PainAlbumSection({ initialContent, passcode = 'PAIN' }) 
 
   return (
     <div
-      className="w-full min-h-screen bg-[#050302] text-white font-sans selection:bg-[#ff6b35]/40 selection:text-white pb-36 select-none relative overflow-x-hidden"
+      className="w-full min-h-screen bg-[#050302] text-white font-sans selection:bg-[#ff6b35]/40 selection:text-white pb-[calc(7rem+env(safe-area-inset-bottom))] select-none relative overflow-x-hidden"
       onContextMenu={(e) => e.preventDefault()}
     >
       {/* Cinematic Ambient Atmosphere */}
@@ -91,16 +126,17 @@ export default function PainAlbumSection({ initialContent, passcode = 'PAIN' }) 
       </div>
 
       {/* Hero Section */}
-      <div className="relative pt-24 sm:pt-32 pb-14 px-6 sm:px-8 md:px-12 lg:px-16 max-w-7xl mx-auto">
-        <div className="flex flex-col md:flex-row items-center md:items-end gap-8 md:gap-12">
+      <div className="relative pt-8 sm:pt-12 md:pt-16 pb-10 sm:pb-14 pl-[max(1.25rem,env(safe-area-inset-left))] pr-[max(1.25rem,env(safe-area-inset-right))] sm:px-8 md:px-12 lg:px-16 [@media(orientation:landscape)_and_(max-height:540px)]:pt-4 [@media(orientation:landscape)_and_(max-height:540px)]:pb-6 max-w-7xl mx-auto">
+        <div className="flex flex-col md:flex-row [@media(orientation:landscape)_and_(max-height:540px)]:flex-row items-center md:items-end [@media(orientation:landscape)_and_(max-height:540px)]:items-center gap-6 sm:gap-8 md:gap-12 [@media(orientation:landscape)_and_(max-height:540px)]:gap-6">
           {/* Album Cover Art */}
           <motion.div
             initial={{ opacity: 0, scale: 0.9, y: 30 }}
             animate={{ opacity: 1, scale: 1, y: 0 }}
             transition={{ duration: 0.8, ease: [0.16, 1, 0.3, 1] }}
-            className="relative group shrink-0"
+            className="relative group shrink-0 cursor-pointer"
+            onClick={() => handlePlay(tracks[0])}
           >
-            <div className="w-64 h-64 sm:w-72 sm:h-72 md:w-80 md:h-80 rounded-2xl overflow-hidden bg-black/90 shadow-[0_25px_60px_-12px_rgba(255,107,53,0.3),0_0_80px_-20px_rgba(212,175,55,0.2)] border border-[#ff6b35]/20 relative">
+            <div className="w-56 h-56 sm:w-64 sm:h-64 md:w-72 md:h-72 lg:w-80 lg:h-80 [@media(orientation:landscape)_and_(max-height:540px)]:w-40 [@media(orientation:landscape)_and_(max-height:540px)]:h-40 rounded-2xl overflow-hidden bg-black/90 shadow-[0_25px_60px_-12px_rgba(255,107,53,0.3),0_0_80px_-20px_rgba(212,175,55,0.2)] border border-[#ff6b35]/20 relative">
               <div className="absolute inset-0 transition-transform duration-700 group-hover:scale-105">
                 <PainCover />
               </div>
@@ -108,7 +144,11 @@ export default function PainAlbumSection({ initialContent, passcode = 'PAIN' }) 
               {/* Play Overlay Button on hover */}
               <div className="absolute inset-0 flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity duration-300 bg-black/30 backdrop-blur-[2px]">
                 <button
-                  onClick={() => handlePlay(tracks[0])}
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    handlePlay(tracks[0]);
+                  }}
                   className="w-16 h-16 rounded-full bg-[#ff6b35] text-white flex items-center justify-center shadow-[0_0_30px_rgba(255,107,53,0.7)] hover:scale-110 active:scale-95 transition-transform"
                   aria-label="Play album"
                 >
@@ -126,11 +166,11 @@ export default function PainAlbumSection({ initialContent, passcode = 'PAIN' }) 
             initial={{ opacity: 0, y: 20 }}
             animate={{ opacity: 1, y: 0 }}
             transition={{ duration: 0.8, delay: 0.2, ease: [0.16, 1, 0.3, 1] }}
-            className="flex flex-col gap-3 md:gap-4 text-center md:text-left flex-1"
+            className="flex flex-col gap-2.5 sm:gap-3 md:gap-4 text-center md:text-left [@media(orientation:landscape)_and_(max-height:540px)]:text-left flex-1 min-w-0"
           >
             {/* Badges */}
-            <div className="flex flex-wrap items-center gap-2 justify-center md:justify-start">
-              <span className="text-[10px] font-bold uppercase tracking-[0.3em] text-[#ff6b35] px-3.5 py-1 rounded-full border border-[#ff6b35]/30 bg-[#ff6b35]/10 backdrop-blur-md">
+            <div className="flex flex-wrap items-center gap-2 justify-center md:justify-start [@media(orientation:landscape)_and_(max-height:540px)]:justify-start">
+              <span className="text-[10px] font-bold uppercase tracking-[0.25em] sm:tracking-[0.3em] text-[#ff6b35] px-3 py-1 sm:px-3.5 rounded-full border border-[#ff6b35]/30 bg-[#ff6b35]/10 backdrop-blur-md">
                 Official Studio Album
               </span>
               <span className="text-[10px] font-semibold tracking-wider text-[#d4af37] px-3 py-1 rounded-full border border-[#d4af37]/30 bg-[#d4af37]/5">
@@ -139,17 +179,17 @@ export default function PainAlbumSection({ initialContent, passcode = 'PAIN' }) 
             </div>
 
             {/* Album Title */}
-            <h1 className="text-4xl sm:text-5xl md:text-6xl lg:text-7xl font-light font-serif tracking-tight leading-[1.05] text-white">
+            <h1 className="text-3xl sm:text-5xl md:text-6xl lg:text-7xl [@media(orientation:landscape)_and_(max-height:540px)]:text-3xl font-light font-serif tracking-tight leading-[1.05] text-white">
               Turning My Pain <span className="text-[#ff6b35] italic font-sans font-bold">into Purpose</span>
             </h1>
 
             {/* Artists */}
-            <p className="text-lg md:text-xl font-medium text-white/90 tracking-wide">
+            <p className="text-base sm:text-lg md:text-xl [@media(orientation:landscape)_and_(max-height:540px)]:text-base font-medium text-white/90 tracking-wide">
               J.A.S.E., Amina, and Arion
             </p>
 
             {/* Project Details */}
-            <div className="flex flex-wrap items-center gap-2.5 text-xs sm:text-sm text-[#888] font-medium justify-center md:justify-start mt-1">
+            <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs sm:text-sm text-[#888] font-medium justify-center md:justify-start [@media(orientation:landscape)_and_(max-height:540px)]:justify-start mt-0.5">
               <span className="text-[#bbb]">Directed by J.A.S.E. (Follow God 8)</span>
               <span className="text-[#555]">•</span>
               <span className="text-[#bbb]">JASP Publishing Inc.</span>
@@ -160,26 +200,29 @@ export default function PainAlbumSection({ initialContent, passcode = 'PAIN' }) 
             </div>
 
             {/* Quick Actions Bar */}
-            <div className="flex flex-wrap items-center gap-4 justify-center md:justify-start mt-4 pt-2">
+            <div className="flex flex-wrap items-center gap-2.5 sm:gap-4 justify-center md:justify-start [@media(orientation:landscape)_and_(max-height:540px)]:justify-start mt-2 sm:mt-4 pt-1 sm:pt-2">
               <button
+                type="button"
                 onClick={() => handlePlay(tracks[0])}
-                className="px-8 py-3.5 rounded-full bg-gradient-to-r from-[#ff6b35] to-[#e8541f] text-white font-semibold text-sm tracking-wide shadow-[0_6px_25px_rgba(255,107,53,0.4)] hover:shadow-[0_8px_35px_rgba(255,107,53,0.6)] hover:scale-105 active:scale-95 transition-all flex items-center gap-2.5"
+                className="px-6 py-3 sm:px-8 sm:py-3.5 [@media(orientation:landscape)_and_(max-height:540px)]:px-5 [@media(orientation:landscape)_and_(max-height:540px)]:py-2.5 rounded-full bg-gradient-to-r from-[#ff6b35] to-[#e8541f] text-white font-semibold text-sm tracking-wide shadow-[0_6px_25px_rgba(255,107,53,0.4)] hover:shadow-[0_8px_35px_rgba(255,107,53,0.6)] hover:scale-105 active:scale-95 transition-all flex items-center gap-2"
               >
                 <Play className="w-4 h-4 fill-current" />
                 <span>Play Album</span>
               </button>
 
               <button
+                type="button"
                 onClick={() => handlePlay(tracks[0], 'video')}
-                className="px-6 py-3.5 rounded-full bg-white/[0.06] hover:bg-white/[0.12] border border-white/10 hover:border-[#ff6b35]/40 text-white font-medium text-sm transition-all duration-300 flex items-center gap-2 active:scale-95 backdrop-blur-md"
+                className="px-5 py-3 sm:px-6 sm:py-3.5 [@media(orientation:landscape)_and_(max-height:540px)]:px-4 [@media(orientation:landscape)_and_(max-height:540px)]:py-2.5 rounded-full bg-white/[0.06] hover:bg-white/[0.12] border border-white/10 hover:border-[#ff6b35]/40 text-white font-medium text-sm transition-all duration-300 flex items-center gap-2 active:scale-95 backdrop-blur-md"
               >
                 <Film className="w-4 h-4 text-[#ff6b35]" />
                 <span>Watch Videos</span>
               </button>
 
               <button
+                type="button"
                 onClick={handleShare}
-                className="p-3.5 rounded-full bg-white/[0.04] hover:bg-white/[0.08] border border-white/10 text-[#aaa] hover:text-white transition-all duration-200"
+                className="p-3 sm:p-3.5 [@media(orientation:landscape)_and_(max-height:540px)]:p-2.5 rounded-full bg-white/[0.04] hover:bg-white/[0.08] border border-white/10 text-[#aaa] hover:text-white transition-all duration-200"
                 title="Copy share link with passcode"
                 aria-label="Copy share link with passcode"
               >
@@ -191,9 +234,9 @@ export default function PainAlbumSection({ initialContent, passcode = 'PAIN' }) 
       </div>
 
       {/* Tracklist Container */}
-      <div className="relative px-4 sm:px-6 md:px-10 lg:px-14 max-w-7xl mx-auto">
+      <div className="relative pl-[max(0.75rem,env(safe-area-inset-left))] pr-[max(0.75rem,env(safe-area-inset-right))] sm:px-6 md:px-10 lg:px-14 max-w-7xl mx-auto">
         {/* Tracklist Table Header */}
-        <div className="grid grid-cols-[36px_1fr_auto] sm:grid-cols-[44px_1fr_120px_172px_auto] gap-3 sm:gap-4 px-4 sm:px-6 py-3.5 text-[11px] text-[#666] border-b border-white/[0.06] mb-3 uppercase tracking-[0.2em] font-semibold">
+        <div className="grid grid-cols-[28px_1fr_auto] sm:grid-cols-[44px_1fr_120px_minmax(160px,auto)_48px] gap-2.5 sm:gap-4 px-3 sm:px-6 py-3.5 text-[11px] text-[#666] border-b border-white/[0.06] mb-3 uppercase tracking-[0.2em] font-semibold">
           <div className="text-right">#</div>
           <div>Title & Credits</div>
           <div className="hidden sm:block text-center">Format</div>
@@ -216,7 +259,7 @@ export default function PainAlbumSection({ initialContent, passcode = 'PAIN' }) 
                 onClick={() => handlePlay(track, 'audio')}
                 onMouseEnter={() => setHoveredTrack(track.num)}
                 onMouseLeave={() => setHoveredTrack(null)}
-                className={`grid grid-cols-[36px_1fr_auto] sm:grid-cols-[44px_1fr_120px_172px_auto] gap-3 sm:gap-4 px-4 sm:px-6 py-4 rounded-xl cursor-pointer transition-all duration-200 group relative border ${
+                className={`grid grid-cols-[28px_1fr_auto] sm:grid-cols-[44px_1fr_120px_minmax(160px,auto)_48px] gap-2.5 sm:gap-4 px-3 sm:px-6 py-3.5 sm:py-4 rounded-xl cursor-pointer transition-all duration-200 group relative border ${
                   isActive
                     ? 'bg-gradient-to-r from-[#ff6b35]/15 via-white/[0.04] to-transparent border-[#ff6b35]/30 shadow-[0_4px_20px_rgba(255,107,53,0.15)]'
                     : 'border-transparent hover:bg-white/[0.04] hover:border-white/[0.06]'
@@ -256,8 +299,16 @@ export default function PainAlbumSection({ initialContent, passcode = 'PAIN' }) 
                   <span className="text-[12.5px] sm:text-[13px] text-[#777] group-hover:text-[#aaa] transition-colors duration-200 truncate mt-0.5">
                     {track.credits}
                   </span>
-                  {/* Phones have no Download column, so the buttons sit under the credits */}
-                  <div className="flex sm:hidden items-center gap-2 mt-2" onClick={(e) => e.stopPropagation()}>
+                  {/* Phones have no Format/Download columns, so Video + Download pills sit under the credits */}
+                  <div className="flex flex-wrap sm:hidden items-center gap-1.5 mt-2.5" onClick={(e) => e.stopPropagation()}>
+                    <button
+                      type="button"
+                      onClick={() => handlePlay(track, 'video')}
+                      className="shrink-0 inline-flex items-center gap-1 h-7 px-2.5 rounded-full text-[11px] font-semibold bg-[#ff6b35]/15 active:bg-[#ff6b35]/25 text-[#ff6b35] border border-[#ff6b35]/30 transition-colors"
+                      aria-label={`Play video for ${track.title}`}
+                    >
+                      <Film className="w-3 h-3" /> Video
+                    </button>
                     <DownloadButtons key={track.num} track={album.tracks[index]} dense />
                   </div>
                 </div>
@@ -295,15 +346,15 @@ export default function PainAlbumSection({ initialContent, passcode = 'PAIN' }) 
       </div>
 
       {/* Decorative Divider */}
-      <div className="relative max-w-7xl mx-auto px-6 sm:px-10 lg:px-14 my-16">
+      <div className="relative max-w-7xl mx-auto pl-[max(1.25rem,env(safe-area-inset-left))] pr-[max(1.25rem,env(safe-area-inset-right))] sm:px-10 lg:px-14 my-12 sm:my-16">
         <div className="relative h-px">
           <div className="absolute inset-0 bg-gradient-to-r from-transparent via-[#ff6b35]/20 to-transparent" />
         </div>
       </div>
 
       {/* Verbatim Copyright & Credits Section */}
-      <div className="relative px-6 sm:px-10 lg:px-14 max-w-7xl mx-auto">
-        <div className="glass-panel rounded-2xl p-8 sm:p-10 border border-white/[0.06] bg-black/40 backdrop-blur-xl relative overflow-hidden">
+      <div className="relative pl-[max(1rem,env(safe-area-inset-left))] pr-[max(1rem,env(safe-area-inset-right))] sm:px-10 lg:px-14 max-w-7xl mx-auto">
+        <div className="glass-panel rounded-2xl p-6 sm:p-8 md:p-10 border border-white/[0.06] bg-black/40 backdrop-blur-xl relative overflow-hidden">
           {/* Subtle gold watermark emblem */}
           <div className="absolute top-0 right-0 -mr-10 -mt-10 w-48 h-48 bg-[#d4af37]/5 rounded-full blur-2xl pointer-events-none" />
 

@@ -163,6 +163,39 @@ try {
 
 const isHtml = (contentType?: string | null) => Boolean(contentType && contentType.includes('text/html'));
 
+// Each cache fill downloads a whole extra copy of the file from Drive, which counts against
+// the file's Drive download quota. Vercel's instances are short-lived and freeze after
+// responding, so caching there costs quota for little benefit: keep it for long-running servers.
+const CAN_CACHE = !process.env.VERCEL;
+
+// Only audio-sized files are cached. The album videos are 1-2 GB each and would fill the disk.
+const MAX_CACHED_FILE_BYTES = 100 * 1024 * 1024;
+const MAX_CACHE_TOTAL_BYTES = 400 * 1024 * 1024;
+
+/** Removes the oldest cached files until `incomingBytes` more will fit. */
+function makeRoomInCache(incomingBytes: number) {
+  const entries = fs.readdirSync(AUDIO_CACHE_DIR)
+    .map((name) => {
+      const file = path.join(AUDIO_CACHE_DIR, name);
+      const stat = fs.statSync(file);
+      return { file, size: stat.size, mtimeMs: stat.mtimeMs };
+    })
+    .sort((a, b) => a.mtimeMs - b.mtimeMs);
+
+  let total = entries.reduce((sum, entry) => sum + entry.size, 0);
+  for (const entry of entries) {
+    if (total + incomingBytes <= MAX_CACHE_TOTAL_BYTES) break;
+    fs.rmSync(entry.file, { force: true });
+    total -= entry.size;
+  }
+}
+
+/** Total file size from a Drive response, which may be a partial (206) one. */
+function fullSizeOf(res: Response): number {
+  const fromRange = res.headers.get('content-range')?.split('/')[1];
+  return parseInt(fromRange || res.headers.get('content-length') || '0', 10) || 0;
+}
+
 // Track in-progress downloads to prevent duplicate concurrent network fetches
 const activeDownloads = new Map<string, Promise<boolean>>();
 
@@ -187,6 +220,7 @@ async function cacheAudioFile(id: string, confirmParam: string): Promise<boolean
   }
 
   const downloadPromise = (async () => {
+    let tempFile: string | null = null;
     try {
       console.log(`[Audio Cache] Starting background cache download for ${id}...`);
       const driveUrl = `https://drive.usercontent.google.com/download?id=${id}&export=download${confirmParam}`;
@@ -209,7 +243,13 @@ async function cacheAudioFile(id: string, confirmParam: string): Promise<boolean
       const contentLengthHeader = driveRes.headers.get('content-length');
       const expectedLength = contentLengthHeader ? parseInt(contentLengthHeader, 10) : 0;
 
-      const tempFile = path.join(AUDIO_CACHE_DIR, `${id}.tmp_${Date.now()}`);
+      if (!expectedLength || expectedLength > MAX_CACHED_FILE_BYTES) {
+        await driveRes.body.cancel().catch(() => {});
+        return false;
+      }
+      makeRoomInCache(expectedLength);
+
+      tempFile = path.join(AUDIO_CACHE_DIR, `${id}.tmp_${Date.now()}`);
       const fileStream = fs.createWriteStream(tempFile);
 
       // @ts-ignore
@@ -224,6 +264,7 @@ async function cacheAudioFile(id: string, confirmParam: string): Promise<boolean
 
       const actualStat = fs.statSync(tempFile);
       fs.renameSync(tempFile, dataFile);
+      tempFile = null;
       fs.writeFileSync(metaFile, JSON.stringify({
         contentType,
         contentLength: actualStat.size || expectedLength,
@@ -234,6 +275,7 @@ async function cacheAudioFile(id: string, confirmParam: string): Promise<boolean
       return true;
     } catch (err: any) {
       console.error(`[Audio Cache] Error caching ${id}:`, err.message);
+      if (tempFile) fs.rmSync(tempFile, { force: true });
       return false;
     } finally {
       activeDownloads.delete(id);
@@ -250,13 +292,23 @@ async function cacheAudioFile(id: string, confirmParam: string): Promise<boolean
  * - Supports prefetching adjacent tracks ahead of time.
  * - Supports HTTP 206 Range requests for seeking and fast buffering.
  * 
- * GET /api/download/drive-audio?id=GOOGLE_DRIVE_FILE_ID&confirm=t&prefetch=true
+ * - `download=NAME` saves the file under that name instead of playing it.
+ *
+ * GET /api/download/drive-audio?id=GOOGLE_DRIVE_FILE_ID&confirm=t&prefetch=true&download=NAME
  */
 router.get('/drive-audio', async (req, res) => {
-  const { id, confirm, prefetch } = req.query;
+  const { id, confirm, prefetch, download } = req.query;
   if (!id || typeof id !== 'string') {
     res.status(400).json({ error: 'Google Drive ID is required' });
     return;
+  }
+
+  // Replays and seeks can reuse what the browser already has instead of going back to Drive.
+  // Only set on real media responses, so a temporary Drive error is never remembered.
+  const CACHE_FOR_A_DAY = 'public, max-age=86400';
+  if (typeof download === 'string' && download) {
+    const safeName = download.replace(/[^\w .()-]/g, '_');
+    res.setHeader('Content-Disposition', `attachment; filename="${safeName}"`);
   }
 
   const confirmParam = confirm ? `&confirm=${confirm}` : '';
@@ -289,8 +341,8 @@ router.get('/drive-audio', async (req, res) => {
       return;
     }
     // Launch background caching without waiting
-    cacheAudioFile(id, confirmParam).catch(() => {});
-    res.json({ prefetching: true, message: 'Prefetch initiated' });
+    if (CAN_CACHE) cacheAudioFile(id, confirmParam).catch(() => {});
+    res.json({ prefetching: CAN_CACHE, message: CAN_CACHE ? 'Prefetch initiated' : 'Caching is off on this host' });
     return;
   }
 
@@ -304,6 +356,7 @@ router.get('/drive-audio', async (req, res) => {
     res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
     res.setHeader('Accept-Ranges', 'bytes');
     res.setHeader('Content-Type', meta.contentType || 'audio/wav');
+    res.setHeader('Cache-Control', CACHE_FOR_A_DAY);
     res.setHeader('X-Cache-Status', 'HIT');
 
     if (range) {
@@ -332,9 +385,6 @@ router.get('/drive-audio', async (req, res) => {
   }
 
   // ================= Cache MISS: Stream directly from Drive & cache simultaneously =================
-  // Trigger cache download in background for next time
-  cacheAudioFile(id, confirmParam).catch(() => {});
-
   try {
     const driveUrl = `https://drive.usercontent.google.com/download?id=${id}&export=download${confirmParam}`;
     const headers: Record<string, string> = {
@@ -359,6 +409,19 @@ router.get('/drive-audio', async (req, res) => {
       return;
     }
     res.setHeader('Content-Type', contentType);
+
+    // Cache for next time in the background, unless the file is too big to keep.
+    if (CAN_CACHE && driveRes.ok && fullSizeOf(driveRes) <= MAX_CACHED_FILE_BYTES) {
+      cacheAudioFile(id, confirmParam).catch(() => {});
+    }
+
+    if (driveRes.ok) res.setHeader('Cache-Control', CACHE_FOR_A_DAY);
+
+    // Validators let the browser combine partial responses it has cached.
+    for (const header of ['etag', 'last-modified']) {
+      const value = driveRes.headers.get(header);
+      if (value) res.setHeader(header, value);
+    }
 
     const contentLength = driveRes.headers.get('content-length');
     if (contentLength) {

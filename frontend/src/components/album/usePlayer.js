@@ -31,6 +31,9 @@ export const hasVideo = (track) => Boolean(track?.video?.length);
 export const hasAudio = (track) => resolveSources(track, 'audio')?.mode === 'audio';
 
 const EMPTY_STATUS = { playing: false, buffering: false, current: 0, duration: 0, buffered: 0 };
+const NO_QUALITIES = { levels: [], selected: -1, active: null };
+
+export const PLAYBACK_RATES = [0.5, 0.75, 1, 1.25, 1.5, 2];
 
 export function usePlayer(album) {
   const { tracks } = album;
@@ -49,6 +52,8 @@ export function usePlayer(album) {
   const [volume, setVolume] = useState(1);
   const [muted, setMuted] = useState(false);
   const [reloadKey, setReloadKey] = useState(0);
+  const [rate, setRate] = useState(1);
+  const [qualities, setQualities] = useState(NO_QUALITIES);
 
   const engineRef = useRef(null);
   const statusRef = useRef(status);
@@ -69,6 +74,7 @@ export function usePlayer(album) {
     setError(null);
     setNeedsGesture(false);
     setStatus(EMPTY_STATUS);
+    setQualities(NO_QUALITIES);
     setWantPlay(play);
   }, []);
 
@@ -166,8 +172,14 @@ export function usePlayer(album) {
     setWantPlay(statusRef.current.playing || wantPlay);
     setSourceIndex(0);
     setError(null);
+    setQualities(NO_QUALITIES);
     setPreferredMode(nextMode);
   }, [track, mode, wantPlay]);
+
+  const setQuality = useCallback((index) => {
+    engineRef.current?.setQuality?.(index);
+    setQualities((q) => ({ ...q, selected: index }));
+  }, []);
 
   const toggleShuffle = useCallback(() => {
     const nextShuffle = !shuffle;
@@ -218,11 +230,14 @@ export function usePlayer(album) {
     onReady: ({ duration }) => setStatus((s) => ({ ...s, duration: duration || s.duration })),
     onEnded: handleEnded,
     onNeedsGesture: setNeedsGesture,
+    onQualities: (levels) => setQualities({ ...NO_QUALITIES, levels }),
+    onQualityActive: (active) => setQualities((q) => ({ ...q, active })),
     onError: (reason) => {
       const list = resolved?.list || [];
       if (sourceIndex < list.length - 1) {
         console.warn(`[player] source ${sourceIndex} failed (${reason}), trying fallback`);
         setResumeAt(statusRef.current.current);
+        setQualities(NO_QUALITIES);
         setSourceIndex(sourceIndex + 1);
         return;
       }
@@ -232,22 +247,8 @@ export function usePlayer(album) {
     },
   }), [handleEnded, resolved, sourceIndex]);
 
-  // Warm up / prefetch neighbouring tracks so skipping feels instant.
-  useEffect(() => {
-    if (!album.prefetch) return;
-    if (trackIndex == null) {
-      album.prefetch(tracks[0]);
-      return;
-    }
-    const pos = order.indexOf(trackIndex);
-    [pos + 1, pos - 1, pos + 2].forEach((p) => {
-      const t = tracks[order[(p + order.length) % order.length]];
-      if (t) album.prefetch(t);
-    });
-  }, [album, tracks, trackIndex, order]);
-
   useMediaSession({
-    album, track, status, play, pause, next, prev, seek, seekBy,
+    album, track, status, rate, play, pause, next, prev, seek, seekBy,
   });
 
   const actions = useMemo(() => ({
@@ -268,10 +269,12 @@ export function usePlayer(album) {
       if (v > 0) setMuted(false);
     },
     toggleMute: () => setMuted((m) => !m),
+    setRate,
+    setQuality,
     expand: () => setView('expanded'),
     minimize: () => setView('mini'),
     close,
-  }), [playTrack, playAll, play, pause, toggle, seek, seekBy, next, prev, setMode, toggleShuffle, cycleRepeat, close]);
+  }), [playTrack, playAll, play, pause, toggle, seek, seekBy, next, prev, setMode, setQuality, toggleShuffle, cycleRepeat, close]);
 
   return {
     album,
@@ -295,6 +298,8 @@ export function usePlayer(album) {
     shuffle,
     volume,
     muted,
+    rate,
+    qualities,
     reloadKey,
     engineRef,
     engineEvents,
@@ -303,7 +308,7 @@ export function usePlayer(album) {
 }
 
 /** Lock-screen / notification / hardware media key integration. */
-function useMediaSession({ album, track, status, play, pause, next, prev, seek, seekBy }) {
+function useMediaSession({ album, track, status, rate, play, pause, next, prev, seek, seekBy }) {
   const supported = typeof navigator !== 'undefined' && 'mediaSession' in navigator;
 
   useEffect(() => {
@@ -363,10 +368,10 @@ function useMediaSession({ album, track, status, play, pause, next, prev, seek, 
       navigator.mediaSession.setPositionState({
         duration,
         position: Math.min(second, duration),
-        playbackRate: 1,
+        playbackRate: rate,
       });
     } catch {
       // ignore invalid states
     }
-  }, [supported, duration, second]);
+  }, [supported, duration, second, rate]);
 }

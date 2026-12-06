@@ -10,4 +10,8 @@ export const env = {
   SUPABASE_BUCKET: process.env.SUPABASE_BUCKET || '',
   JWT_SECRET: process.env.JWT_SECRET || '',
   FRONTEND_URL: process.env.FRONTEND_URL || 'http://localhost:5173',
+  BUNNY_TOKEN_KEY: process.env.BUNNY_TOKEN_KEY || '',
+  BUNNY_API_KEY: process.env.BUNNY_API_KEY || '',
+  BUNNY_CDN_TOKEN_KEY: process.env.BUNNY_CDN_TOKEN_KEY || '',
+  BUNNY_LIBRARY_ID: process.env.BUNNY_LIBRARY_ID ? Number(process.env.BUNNY_LIBRARY_ID) : 830999,
 };
