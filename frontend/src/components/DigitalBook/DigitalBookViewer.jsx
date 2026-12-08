@@ -31,7 +31,9 @@ export default function DigitalBookViewer({ passcode, initialContent }) {
         'span': { 'color': '#0a0a0a !important' },
         'h1, h2, h3, h4, h5, h6': { 'color': '#0a0a0a !important' },
         'li': { 'color': '#0a0a0a !important' },
-        'div': { 'color': '#0a0a0a !important' }
+        'div': { 'color': '#0a0a0a !important' },
+        'a': { 'color': '#e55a24 !important' },
+        'img': { 'max-width': '100% !important', 'height': 'auto !important' }
       };
       
       const darkTheme = {
@@ -40,7 +42,9 @@ export default function DigitalBookViewer({ passcode, initialContent }) {
         'span': { 'color': '#f5f3f0 !important' },
         'h1, h2, h3, h4, h5, h6': { 'color': '#f5f3f0 !important' },
         'li': { 'color': '#f5f3f0 !important' },
-        'div': { 'color': '#f5f3f0 !important' }
+        'div': { 'color': '#f5f3f0 !important' },
+        'a': { 'color': '#ff8c5a !important' },
+        'img': { 'max-width': '100% !important', 'height': 'auto !important' }
       };
 
       rendition.themes.register('light', lightTheme);
@@ -48,6 +52,36 @@ export default function DigitalBookViewer({ passcode, initialContent }) {
       rendition.themes.select(isDark ? 'dark' : 'light');
     }
   }, [isDark, rendition]);
+
+  const docMedia = initialContent?.media?.find(m => m.type === 'DOCUMENT');
+  const videos = initialContent?.media?.filter(m => m.type === 'VIDEO') || [];
+  const audios = initialContent?.media?.filter(m => m.type === 'AUDIO') || [];
+  const bookUrl = docMedia?.url || docMedia?.playUrl;
+  const isEpub = Boolean(bookUrl && (bookUrl.toLowerCase().includes('.epub') || bookUrl.toLowerCase().includes('type=epub')));
+
+  useEffect(() => {
+    if (!isEpub || !bookUrl) return;
+    let cancelled = false;
+    setEpubLoading(true);
+    setEpubError(null);
+    fetch(bookUrl)
+      .then(res => {
+        if (!res.ok) throw new Error('Failed to fetch EPUB');
+        return res.arrayBuffer();
+      })
+      .then(buffer => {
+        if (cancelled) return;
+        setEpubData(buffer);
+        setEpubLoading(false);
+      })
+      .catch(err => {
+        if (cancelled) return;
+        console.error('Error fetching EPUB:', err);
+        setEpubError(err.message);
+        setEpubLoading(false);
+      });
+    return () => { cancelled = true; };
+  }, [isEpub, bookUrl]);
 
   if (!initialContent) {
     return (
@@ -59,11 +93,6 @@ export default function DigitalBookViewer({ passcode, initialContent }) {
       </div>
     );
   }
-
-  const docMedia = initialContent.media?.find(m => m.type === 'DOCUMENT');
-  const videos = initialContent.media?.filter(m => m.type === 'VIDEO') || [];
-  const audios = initialContent.media?.filter(m => m.type === 'AUDIO') || [];
-  const bookUrl = docMedia?.url || docMedia?.playUrl;
 
   if (!bookUrl) {
     return (
@@ -78,28 +107,6 @@ export default function DigitalBookViewer({ passcode, initialContent }) {
       </div>
     );
   }
-
-  const isEpub = bookUrl.toLowerCase().includes('.epub') || bookUrl.toLowerCase().includes('type=epub');
-
-  useEffect(() => {
-    if (isEpub && bookUrl) {
-      setEpubLoading(true);
-      fetch(bookUrl)
-        .then(res => {
-          if (!res.ok) throw new Error("Failed to fetch EPUB");
-          return res.arrayBuffer();
-        })
-        .then(buffer => {
-          setEpubData(buffer);
-          setEpubLoading(false);
-        })
-        .catch(err => {
-          console.error("Error fetching EPUB:", err);
-          setEpubError(err.message);
-          setEpubLoading(false);
-        });
-    }
-  }, [isEpub, bookUrl]);
 
   function onDocumentLoadSuccess({ numPages }) {
     setNumPages(numPages);
@@ -129,18 +136,18 @@ export default function DigitalBookViewer({ passcode, initialContent }) {
 
       {/* Top Header */}
       <header className="sticky top-0 z-40 bg-white/80 dark:bg-[#0a0a0a]/80 backdrop-blur-xl border-b border-[#e5e5e5] dark:border-[#2a2a2a] transition-colors">
-        <div className="max-w-6xl mx-auto px-6 py-4 flex items-center justify-between">
-          <div className="flex items-center gap-4">
-            <div className="p-2 bg-[#ff6b35]/10 rounded-lg">
+        <div className="max-w-6xl mx-auto pl-[max(1rem,env(safe-area-inset-left))] pr-[max(1rem,env(safe-area-inset-right))] sm:px-6 py-3 sm:py-4 [@media(orientation:landscape)_and_(max-height:540px)]:py-2 flex items-center justify-between">
+          <div className="flex items-center gap-3 sm:gap-4 min-w-0">
+            <div className="p-2 bg-[#ff6b35]/10 rounded-lg shrink-0">
               <BookOpen className="w-5 h-5 text-[#ff6b35]" />
             </div>
-            <div className="flex flex-col">
-              <h1 className="text-sm font-bold text-[#0a0a0a] dark:text-[#f5f3f0] tracking-tight font-serif">{initialContent.title}</h1>
+            <div className="flex flex-col min-w-0">
+              <h1 className="text-sm font-bold text-[#0a0a0a] dark:text-[#f5f3f0] tracking-tight font-serif truncate">{initialContent.title}</h1>
               <p className="text-[10px] uppercase tracking-[0.15em] text-[#888888] font-bold">Digital Library</p>
             </div>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 shrink-0">
             {!isEpub && numPages && (
               <div className="hidden sm:block text-xs font-medium text-[#888888] mr-4">
                 Page {pageNumber} / {numPages}
@@ -148,7 +155,7 @@ export default function DigitalBookViewer({ passcode, initialContent }) {
             )}
             <button
               onClick={toggleFullscreen}
-              className="p-2 rounded-full hover:bg-[#2a2a2a] transition-colors text-[#888888]"
+              className="p-2 rounded-full hover:bg-slate-200 dark:hover:bg-[#2a2a2a] transition-colors text-[#888888]"
               title="Toggle Fullscreen"
             >
               {isFullscreen ? <Minimize2 className="w-5 h-5" /> : <Maximize2 className="w-5 h-5" />}
@@ -167,16 +174,16 @@ export default function DigitalBookViewer({ passcode, initialContent }) {
       </header>
 
       {/* Main Reader Layout */}
-      <main className="max-w-7xl mx-auto px-4 md:px-8 pt-8 pb-32 flex flex-col lg:flex-row gap-10">
+      <main className="max-w-7xl mx-auto pl-[max(0.75rem,env(safe-area-inset-left))] pr-[max(0.75rem,env(safe-area-inset-right))] sm:px-6 md:px-8 pt-4 sm:pt-8 pb-24 sm:pb-32 flex flex-col lg:flex-row gap-6 sm:gap-10">
 
         {/* Reader Stage */}
         <div className="flex-1 flex flex-col items-center">
           <div className={`relative w-full max-w-4xl transition-all duration-500
             ${isFullscreen ? 'max-w-none' : 'bg-white dark:bg-[#1a1a1a] rounded-2xl shadow-2xl border border-[#e5e5e5] dark:border-[#2a2a2a] overflow-hidden shadow-[#ff6b35]/10'}
-            ${!isFullscreen ? 'min-h-[70vh] lg:min-h-[85vh]' : 'h-full'}`}>
+            ${!isFullscreen ? 'min-h-[68dvh] lg:min-h-[85dvh] [@media(orientation:landscape)_and_(max-height:540px)]:min-h-[calc(100dvh-6.5rem)]' : 'h-full'}`}>
 
             {isEpub ? (
-              <div className={`relative ${isFullscreen ? 'h-[calc(100vh-80px)]' : 'h-[70vh] lg:h-[85vh]'} overflow-hidden`}>
+              <div className={`relative ${isFullscreen ? 'h-[calc(100dvh-80px)]' : 'h-[72dvh] lg:h-[85dvh] [@media(orientation:landscape)_and_(max-height:540px)]:h-[calc(100dvh-6.5rem)]'} overflow-hidden`}>
                 {epubLoading ? (
                   <div className="absolute inset-0 flex flex-col items-center justify-center bg-[#f5f3f0] dark:bg-[#0a0a0a] text-[#888888] z-10">
                     <Loader2 className="w-10 h-10 animate-spin mb-4 text-[#ff6b35]" />

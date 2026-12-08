@@ -42,6 +42,16 @@ export default function PasscodeGate({ onUnlock, initialPasscode = '' }) {
           onUnlock({ id: 6, title: 'Exclusive Store', type: 'MUSIC' }, normalized);
           return;
         }
+        if (normalized === 'FAITH' && result.status >= 500) {
+          setPasscode('');
+          onUnlock({
+            id: 'faith-ebook',
+            title: 'Lioness Dawg',
+            type: 'DIGITAL_BOOK',
+            media: [{ id: 'lioness-dawg-doc', type: 'DOCUMENT', title: 'Lioness Dawg', source: 'R2', playUrl: '/uploads/Lioness_Dawg_2.epub' }],
+          }, normalized);
+          return;
+        }
 
         setError(result.data?.message || 'Invalid passcode');
         setIsShaking(true);
@@ -61,6 +71,16 @@ export default function PasscodeGate({ onUnlock, initialPasscode = '' }) {
       if (normalized === 'PAIN') {
         setPasscode('');
         onUnlock({ id: 6, title: 'Exclusive Store', type: 'MUSIC' }, normalized);
+        return;
+      }
+      if (normalized === 'FAITH') {
+        setPasscode('');
+        onUnlock({
+          id: 'faith-ebook',
+          title: 'Lioness Dawg',
+          type: 'DIGITAL_BOOK',
+          media: [{ id: 'lioness-dawg-doc', type: 'DOCUMENT', title: 'Lioness Dawg', source: 'R2', playUrl: '/uploads/Lioness_Dawg_2.epub' }],
+        }, normalized);
         return;
       }
 
