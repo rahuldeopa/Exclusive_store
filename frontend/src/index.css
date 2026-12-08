@@ -186,7 +186,7 @@
       padding-bottom: 1rem !important;
     }
 
-    footer {
+    html:not([data-ebook-reader]) footer {
       display: none !important;
     }
   }
@@ -284,7 +284,15 @@
   border: 0;
 }
 
-/* The floating theme toggle would sit on top of the mini player / fullscreen video */
-html[data-album-player] button[aria-label="Toggle Dark Mode"] {
+/* The floating theme toggle would sit on top of the mini player / fullscreen video / ebook reader */
+html[data-album-player] button[aria-label="Toggle Dark Mode"],
+html[data-ebook-reader] button[aria-label="Toggle Dark Mode"] {
   display: none;
+}
+
+html[data-ebook-reader],
+html[data-ebook-reader] body {
+  overflow: hidden;
+  overscroll-behavior: none;
+  -webkit-text-size-adjust: 100%;
 }

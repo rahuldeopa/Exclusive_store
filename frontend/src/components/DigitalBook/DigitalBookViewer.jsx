@@ -1,344 +1,1031 @@
-import React, { useState, useEffect } from 'react';
-import { motion, AnimatePresence } from 'framer-motion';
-import { ChevronLeft, ChevronRight, BookOpen, Loader2, Maximize2, Minimize2, Volume2 } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { EpubView } from 'react-reader';
 import { Document, Page, pdfjs } from 'react-pdf';
-import { ReactReader } from 'react-reader';
+import { motion, AnimatePresence } from 'framer-motion';
+import {
+  Bookmark,
+  BookOpen,
+  ChevronLeft,
+  ChevronRight,
+  Film,
+  List,
+  Loader2,
+  Lock,
+  Maximize2,
+  Minimize2,
+  RotateCw,
+  Search,
+  Volume2,
+  X,
+} from 'lucide-react';
 import 'react-pdf/dist/Page/AnnotationLayer.css';
 import 'react-pdf/dist/Page/TextLayer.css';
 import VideoTrigger from './VideoTrigger';
 import AudioSection from './AudioSection';
 import { useTheme } from '../../contexts/ThemeContext';
+import {
+  DEFAULT_READER_PREFS,
+  KINDLE_THEMES,
+  MARGIN_OPTIONS,
+  buildEpubThemeRules,
+} from './kindleThemes';
+import {
+  KindleSearchDrawer,
+  KindleSettingsPanel,
+  KindleTocDrawer,
+} from './KindleMenus';
 
 pdfjs.GlobalWorkerOptions.workerSrc = `//unpkg.com/pdfjs-dist@${pdfjs.version}/build/pdf.worker.min.mjs`;
 
-export default function DigitalBookViewer({ passcode, initialContent }) {
+const PREFS_KEY = 'kindle_reader_prefs_v1';
+
+function loadPrefs(isDark) {
+  try {
+    const raw = localStorage.getItem(PREFS_KEY);
+    if (raw) {
+      return { ...DEFAULT_READER_PREFS, ...JSON.parse(raw) };
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return { ...DEFAULT_READER_PREFS, themeId: isDark ? 'night' : 'sepia' };
+}
+
+function flattenToc(items = []) {
+  const flat = [];
+  for (const item of items) {
+    flat.push(item);
+    if (item.subitems?.length) flat.push(...flattenToc(item.subitems));
+  }
+  return flat;
+}
+
+function findChapterLabel(toc, href) {
+  if (!href || !toc?.length) return '';
+  const target = href.split('#')[0];
+  const targetBase = target.split('/').pop();
+  const flat = flattenToc(toc);
+  const match = flat.find((item) => {
+    if (!item.href) return false;
+    const itemPath = item.href.split('#')[0];
+    return itemPath === target || itemPath.split('/').pop() === targetBase;
+  });
+  return match?.label?.trim() || '';
+}
+
+export default function DigitalBookViewer({ passcode, initialContent, onLock }) {
   const { isDark } = useTheme();
-  const [numPages, setNumPages] = useState(null);
-  const [pageNumber, setPageNumber] = useState(1);
-  const [location, setLocation] = useState(null); // For EPUB
-  const [renderError, setRenderError] = useState(false);
+
+  // Reader preferences (theme, font size, family, spacing, margins, flow)
+  const [prefs, setPrefs] = useState(() => loadPrefs(isDark));
+  const theme = KINDLE_THEMES[prefs.themeId] || KINDLE_THEMES.sepia;
+
+  const updatePrefs = useCallback((patch) => {
+    setPrefs((prev) => {
+      const next = { ...prev, ...patch };
+      try {
+        localStorage.setItem(PREFS_KEY, JSON.stringify(next));
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  }, []);
+
+  // Stable storage prefix per book
+  const docMedia = initialContent?.media?.find((m) => m.type === 'DOCUMENT');
+  const videos = initialContent?.media?.filter((m) => m.type === 'VIDEO') || [];
+  const audios = initialContent?.media?.filter((m) => m.type === 'AUDIO') || [];
+  const bookUrl = docMedia?.url || docMedia?.playUrl;
+  const isEpub = Boolean(bookUrl && (bookUrl.toLowerCase().includes('.epub') || bookUrl.toLowerCase().includes('type=epub')));
+  const storageId = useMemo(
+    () => (initialContent?.id ? `book_${initialContent.id}` : `book_${(passcode || 'default').trim().toLowerCase()}`),
+    [initialContent?.id, passcode]
+  );
+
+  // Saved position & bookmarks
+  const [location, setLocation] = useState(() => {
+    try {
+      return localStorage.getItem(`${storageId}_loc`) || null;
+    } catch {
+      return null;
+    }
+  });
+  const [bookmarks, setBookmarks] = useState(() => {
+    try {
+      const raw = localStorage.getItem(`${storageId}_bookmarks`);
+      return raw ? JSON.parse(raw) : [];
+    } catch {
+      return [];
+    }
+  });
+
+  // EPUB fetch state
   const [epubData, setEpubData] = useState(null);
   const [epubLoading, setEpubLoading] = useState(false);
   const [epubError, setEpubError] = useState(null);
-  const [isFullscreen, setIsFullscreen] = useState(false);
+  const [reloadNonce, setReloadNonce] = useState(0);
+
+  // Rendition & navigation state
   const [rendition, setRendition] = useState(null);
+  const [toc, setToc] = useState([]);
+  const [activeHref, setActiveHref] = useState('');
+  const [currentCfi, setCurrentCfi] = useState('');
+  const [progressPct, setProgressPct] = useState(0);
+  const [scrubPct, setScrubPct] = useState(null);
+  const [locationsReady, setLocationsReady] = useState(false);
+  const [pageInfo, setPageInfo] = useState({ page: 0, total: 0 });
+  const [atEdges, setAtEdges] = useState({ atStart: true, atEnd: false });
 
+  // UI chrome & drawers
+  const [chromeVisible, setChromeVisible] = useState(true);
+  const [tocOpen, setTocOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [mediaOpen, setMediaOpen] = useState(false);
+  const [isFullscreen, setIsFullscreen] = useState(false);
+
+  // PDF fallback state
+  const [numPages, setNumPages] = useState(null);
+  const [pageNumber, setPageNumber] = useState(1);
+  const [pdfError, setPdfError] = useState(false);
+  const [stageWidth, setStageWidth] = useState(() => (typeof window !== 'undefined' ? window.innerWidth : 800));
+
+  const epubViewRef = useRef(null);
+  const renditionRef = useRef(null);
+  const stageRef = useRef(null);
+  const rootRef = useRef(null);
+  const scrubTimerRef = useRef(null);
+  const prefsRef = useRef(prefs);
+  const themeRef = useRef(theme);
   useEffect(() => {
-    if (rendition) {
-      const lightTheme = {
-        'body': { 'background': '#ffffff', 'color': '#0a0a0a' },
-        'p': { 'color': '#0a0a0a !important' },
-        'span': { 'color': '#0a0a0a !important' },
-        'h1, h2, h3, h4, h5, h6': { 'color': '#0a0a0a !important' },
-        'li': { 'color': '#0a0a0a !important' },
-        'div': { 'color': '#0a0a0a !important' },
-        'a': { 'color': '#e55a24 !important' },
-        'img': { 'max-width': '100% !important', 'height': 'auto !important' }
-      };
-      
-      const darkTheme = {
-        'body': { 'background': '#0a0a0a', 'color': '#f5f3f0' },
-        'p': { 'color': '#f5f3f0 !important' },
-        'span': { 'color': '#f5f3f0 !important' },
-        'h1, h2, h3, h4, h5, h6': { 'color': '#f5f3f0 !important' },
-        'li': { 'color': '#f5f3f0 !important' },
-        'div': { 'color': '#f5f3f0 !important' },
-        'a': { 'color': '#ff8c5a !important' },
-        'img': { 'max-width': '100% !important', 'height': 'auto !important' }
-      };
+    prefsRef.current = prefs;
+    themeRef.current = theme;
+  }, [prefs, theme]);
 
-      rendition.themes.register('light', lightTheme);
-      rendition.themes.register('dark', darkTheme);
-      rendition.themes.select(isDark ? 'dark' : 'light');
-    }
-  }, [isDark, rendition]);
+  useEffect(() => () => {
+    clearTimeout(scrubTimerRef.current);
+  }, []);
 
-  const docMedia = initialContent?.media?.find(m => m.type === 'DOCUMENT');
-  const videos = initialContent?.media?.filter(m => m.type === 'VIDEO') || [];
-  const audios = initialContent?.media?.filter(m => m.type === 'AUDIO') || [];
-  const bookUrl = docMedia?.url || docMedia?.playUrl;
-  const isEpub = Boolean(bookUrl && (bookUrl.toLowerCase().includes('.epub') || bookUrl.toLowerCase().includes('type=epub')));
-
+  // Hide global floating theme toggle while Kindle reader is active
   useEffect(() => {
-    if (!isEpub || !bookUrl) return;
+    document.documentElement.dataset.ebookReader = 'true';
+    return () => {
+      delete document.documentElement.dataset.ebookReader;
+    };
+  }, []);
+
+  // Track fullscreen changes
+  useEffect(() => {
+    const onFs = () => {
+      setIsFullscreen(Boolean(document.fullscreenElement || document.webkitFullscreenElement));
+    };
+    document.addEventListener('fullscreenchange', onFs);
+    document.addEventListener('webkitfullscreenchange', onFs);
+    return () => {
+      document.removeEventListener('fullscreenchange', onFs);
+      document.removeEventListener('webkitfullscreenchange', onFs);
+    };
+  }, []);
+
+  // Fetch EPUB binary once
+  useEffect(() => {
+    if (!isEpub || !bookUrl) return undefined;
     let cancelled = false;
     setEpubLoading(true);
     setEpubError(null);
     fetch(bookUrl)
-      .then(res => {
-        if (!res.ok) throw new Error('Failed to fetch EPUB');
+      .then((res) => {
+        if (!res.ok) throw new Error(`Failed to fetch book (${res.status})`);
         return res.arrayBuffer();
       })
-      .then(buffer => {
+      .then((buffer) => {
         if (cancelled) return;
         setEpubData(buffer);
         setEpubLoading(false);
       })
-      .catch(err => {
+      .catch((err) => {
         if (cancelled) return;
         console.error('Error fetching EPUB:', err);
-        setEpubError(err.message);
+        setEpubError(err.message || 'Could not load ebook');
         setEpubLoading(false);
       });
-    return () => { cancelled = true; };
-  }, [isEpub, bookUrl]);
+    return () => {
+      cancelled = true;
+    };
+  }, [isEpub, bookUrl, reloadNonce]);
+
+  // Live theme & font updates inside epubjs without remounting
+  useEffect(() => {
+    if (!rendition) return;
+    const rules = buildEpubThemeRules(theme, prefs);
+    rendition.themes.register('kindle', rules);
+    rendition.themes.select('kindle');
+    rendition.themes.fontSize(`${prefs.fontSize}%`);
+  }, [rendition, theme, prefs]);
+
+  // Resize epubjs smoothly on mobile rotation, Safari URL bar transitions, and margin changes
+  useEffect(() => {
+    const el = stageRef.current;
+    if (!el || typeof ResizeObserver === 'undefined') return undefined;
+    let timer = null;
+    const ro = new ResizeObserver((entries) => {
+      const rect = entries[0]?.contentRect;
+      if (!rect) return;
+      setStageWidth(rect.width);
+      clearTimeout(timer);
+      timer = setTimeout(() => {
+        try {
+          if (renditionRef.current && rect.width > 0 && rect.height > 0) {
+            renditionRef.current.resize(Math.floor(rect.width), Math.floor(rect.height));
+          }
+        } catch {
+          // ignore resize during teardown
+        }
+      }, 120);
+    });
+    ro.observe(el);
+    return () => {
+      clearTimeout(timer);
+      ro.disconnect();
+    };
+  }, [prefs.margin, prefs.flow, epubData]);
+
+  const prevPage = useCallback(() => {
+    if (isEpub) {
+      renditionRef.current?.prev?.();
+    } else {
+      setPageNumber((p) => Math.max(1, p - 1));
+    }
+  }, [isEpub]);
+
+  const nextPage = useCallback(() => {
+    if (isEpub) {
+      renditionRef.current?.next?.();
+    } else {
+      setPageNumber((p) => Math.min(numPages || 1, p + 1));
+    }
+  }, [isEpub, numPages]);
+
+  const prevPageRef = useRef(prevPage);
+  const nextPageRef = useRef(nextPage);
+  useEffect(() => {
+    prevPageRef.current = prevPage;
+    nextPageRef.current = nextPage;
+  }, [prevPage, nextPage]);
+
+  // Attach rendition listeners & iOS Safari-safe touch/tap gestures
+  const handleGetRendition = useCallback((r) => {
+    renditionRef.current = r;
+    setRendition(r);
+
+    const rules = buildEpubThemeRules(themeRef.current, prefsRef.current);
+    r.themes.register('kindle', rules);
+    r.themes.select('kindle');
+    r.themes.fontSize(`${prefsRef.current.fontSize}%`);
+
+    r.on('relocated', (loc) => {
+      const cfi = loc?.start?.cfi;
+      const href = loc?.start?.href || '';
+      if (cfi) {
+        setCurrentCfi(cfi);
+        try {
+          localStorage.setItem(`${storageId}_loc`, cfi);
+        } catch {
+          // ignore
+        }
+      }
+      setActiveHref(href);
+      setPageInfo({
+        page: loc?.start?.displayed?.page || 0,
+        total: loc?.start?.displayed?.total || 0,
+      });
+      setAtEdges({
+        atStart: Boolean(loc?.atStart),
+        atEnd: Boolean(loc?.atEnd),
+      });
+
+      const pct = loc?.start?.percentage
+        ?? (r.book?.locations?.length?.() ? r.book.locations.percentageFromCfi(cfi) : null);
+      if (typeof pct === 'number' && Number.isFinite(pct)) {
+        setProgressPct(Math.max(0, Math.min(100, Math.round(pct * 100))));
+      }
+    });
+
+    // Generate location map asynchronously for accurate progress bar & scrubbing
+    if (r.book) {
+      r.book.ready
+        .then(() => r.book.locations.generate(1024))
+        .then(() => {
+          setLocationsReady(true);
+          const cur = r.currentLocation?.();
+          const cfi = cur?.start?.cfi;
+          if (cfi && r.book.locations?.length?.()) {
+            const pct = r.book.locations.percentageFromCfi(cfi);
+            if (typeof pct === 'number' && Number.isFinite(pct)) {
+              setProgressPct(Math.max(0, Math.min(100, Math.round(pct * 100))));
+            }
+          }
+        })
+        .catch(() => {});
+    }
+
+    // Wire iframe gestures (swipe + Kindle tap zones + external links)
+    r.hooks.content.register((contents) => {
+      const doc = contents.document;
+      const win = contents.window;
+      if (!doc || doc.__kindleWired) return;
+      doc.__kindleWired = true;
+
+      // External http links open in new tab
+      doc.querySelectorAll('a[href^="http"]').forEach((link) => {
+        link.setAttribute('target', '_blank');
+        link.setAttribute('rel', 'noopener noreferrer');
+        link.addEventListener('click', (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          win.open(link.href, '_blank', 'noopener,noreferrer');
+        });
+      });
+
+      let touchStart = null;
+      let lastTouchAt = 0;
+
+      doc.addEventListener('touchstart', (e) => {
+        if (e.touches.length !== 1) {
+          touchStart = null;
+          return;
+        }
+        const t = e.touches[0];
+        touchStart = { x: t.clientX, y: t.clientY, time: Date.now() };
+      }, { passive: true });
+
+      doc.addEventListener('touchend', (e) => {
+        const start = touchStart;
+        touchStart = null;
+        if (!start || e.changedTouches.length !== 1) return;
+        const t = e.changedTouches[0];
+        const dx = t.clientX - start.x;
+        const dy = t.clientY - start.y;
+        const dt = Date.now() - start.time;
+
+        // Ignore if user was selecting text or tapped a link/media control
+        if (win.getSelection?.()?.toString()?.trim()) return;
+        if (e.target?.closest?.('a, button, input, audio, video')) return;
+
+        lastTouchAt = Date.now();
+        const isPaginated = prefsRef.current.flow !== 'scrolled';
+
+        if (isPaginated && Math.abs(dx) > 40 && Math.abs(dx) > Math.abs(dy) * 1.35 && dt < 700) {
+          if (dx < 0) nextPageRef.current();
+          else prevPageRef.current();
+          return;
+        }
+
+        if (Math.hypot(dx, dy) < 12 && dt < 350) {
+          const frameRect = win.frameElement?.getBoundingClientRect?.();
+          const screenX = (frameRect?.left ?? 0) + t.clientX;
+          const vw = window.innerWidth || 1;
+          const relX = screenX / vw;
+          if (isPaginated && relX < 0.22) prevPageRef.current();
+          else if (isPaginated && relX > 0.78) nextPageRef.current();
+          else setChromeVisible((v) => !v);
+        }
+      }, { passive: true });
+
+      doc.addEventListener('click', (e) => {
+        if (Date.now() - lastTouchAt < 450) return;
+        if (win.getSelection?.()?.toString()?.trim()) return;
+        if (e.target?.closest?.('a, button, input, audio, video')) return;
+        const frameRect = win.frameElement?.getBoundingClientRect?.();
+        const screenX = (frameRect?.left ?? 0) + e.clientX;
+        const vw = window.innerWidth || 1;
+        const relX = screenX / vw;
+        const isPaginated = prefsRef.current.flow !== 'scrolled';
+        if (isPaginated && relX < 0.16) prevPageRef.current();
+        else if (isPaginated && relX > 0.84) nextPageRef.current();
+        else setChromeVisible((v) => !v);
+      });
+    });
+  }, [storageId]);
+
+  // Keyboard shortcuts
+  useEffect(() => {
+    const onKey = (e) => {
+      if (searchOpen || tocOpen || settingsOpen) return;
+      const tag = e.target?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA') return;
+      if (e.key === 'ArrowRight') nextPage();
+      else if (e.key === 'ArrowLeft') prevPage();
+      else if (e.key === 'Escape') {
+        setTocOpen(false);
+        setSettingsOpen(false);
+        setSearchOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [nextPage, prevPage, searchOpen, tocOpen, settingsOpen]);
+
+  const jumpTo = useCallback((target) => {
+    if (!target) return;
+    if (target === location) {
+      renditionRef.current?.display?.(target);
+    } else {
+      setLocation(target);
+    }
+  }, [location]);
+
+  const handleScrub = useCallback((pct) => {
+    const book = renditionRef.current?.book;
+    if (!book?.locations?.length?.()) return;
+    const cfi = book.locations.cfiFromPercentage(pct / 100);
+    if (cfi) jumpTo(cfi);
+  }, [jumpTo]);
+
+  const chapterLabel = useMemo(
+    () => findChapterLabel(toc, activeHref) || initialContent?.title || '',
+    [toc, activeHref, initialContent?.title]
+  );
+
+  const isBookmarked = useMemo(
+    () => Boolean(currentCfi && bookmarks.some((b) => b.cfi === currentCfi)),
+    [bookmarks, currentCfi]
+  );
+
+  const toggleBookmark = useCallback(() => {
+    if (!currentCfi) return;
+    setBookmarks((prev) => {
+      const exists = prev.some((b) => b.cfi === currentCfi);
+      const next = exists
+        ? prev.filter((b) => b.cfi !== currentCfi)
+        : [
+          {
+            cfi: currentCfi,
+            label: chapterLabel || `Location ${progressPct}%`,
+            percent: progressPct,
+            createdAt: Date.now(),
+          },
+          ...prev,
+        ];
+      try {
+        localStorage.setItem(`${storageId}_bookmarks`, JSON.stringify(next));
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  }, [currentCfi, chapterLabel, progressPct, storageId]);
+
+  const deleteBookmark = useCallback((cfi) => {
+    setBookmarks((prev) => {
+      const next = prev.filter((b) => b.cfi !== cfi);
+      try {
+        localStorage.setItem(`${storageId}_bookmarks`, JSON.stringify(next));
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  }, [storageId]);
+
+  const toggleFullscreen = useCallback(async () => {
+    const el = rootRef.current || document.documentElement;
+    if (!document.fullscreenElement && !document.webkitFullscreenElement) {
+      try {
+        if (el.requestFullscreen) await el.requestFullscreen();
+        else if (el.webkitRequestFullscreen) el.webkitRequestFullscreen();
+        else setIsFullscreen((f) => !f);
+      } catch {
+        setIsFullscreen((f) => !f);
+      }
+    } else {
+      try {
+        if (document.exitFullscreen) await document.exitFullscreen();
+        else if (document.webkitExitFullscreen) document.webkitExitFullscreen();
+      } catch {
+        setIsFullscreen(false);
+      }
+    }
+  }, []);
+
+  const marginObj = MARGIN_OPTIONS.find((m) => m.id === prefs.margin) || MARGIN_OPTIONS[0];
+  const isCompactWidth = stageWidth < 640;
+  const horizontalPad = isCompactWidth ? marginObj.mobilePx : marginObj.desktopPx;
+  const epubOptions = useMemo(() => ({
+    flow: prefs.flow === 'scrolled' ? 'scrolled-doc' : 'paginated',
+    manager: prefs.flow === 'scrolled' ? 'continuous' : 'default',
+    spread: 'none',
+    minSpreadWidth: 1100,
+    allowScriptedContent: true,
+    resizeOnOrientationChange: true,
+  }), [prefs.flow]);
+
+  const epubViewStyles = useMemo(() => ({
+    viewHolder: {
+      position: 'relative',
+      height: '100%',
+      width: '100%',
+      overflow: 'hidden',
+      backgroundColor: theme.bg,
+    },
+    view: {
+      height: '100%',
+      width: '100%',
+      overflow: prefs.flow === 'scrolled' ? 'auto' : 'hidden',
+      WebkitOverflowScrolling: 'touch',
+    },
+  }), [theme.bg, prefs.flow]);
 
   if (!initialContent) {
     return (
-      <div className="flex flex-col items-center justify-center min-h-screen text-[#888888] bg-[#f5f3f0] dark:bg-[#0a0a0a]">
-        <div className="flex flex-col items-center p-12 rounded-3xl bg-white dark:bg-[#1a1a1a] shadow-2xl border border-[#e5e5e5] dark:border-[#2a2a2a]">
-          <Loader2 className="w-12 h-12 animate-spin mb-6 text-[#ff6b35]" />
-          <p className="text-lg font-medium text-[#0a0a0a] dark:text-[#f5f3f0] animate-pulse">Preparing your library...</p>
-        </div>
+      <div
+        className="flex flex-col items-center justify-center min-h-[100dvh]"
+        style={{ backgroundColor: theme.bg, color: theme.text }}
+      >
+        <Loader2 className="w-10 h-10 animate-spin mb-4" style={{ color: theme.accent }} />
+        <p className="text-sm font-medium opacity-75">Opening book…</p>
       </div>
     );
   }
 
   if (!bookUrl) {
     return (
-      <div className="flex flex-col items-center justify-center min-h-screen text-[#888888] bg-[#f5f3f0] dark:bg-[#0a0a0a]">
-        <div className="flex flex-col items-center p-12 rounded-3xl bg-white dark:bg-[#1a1a1a] shadow-2xl border border-[#e5e5e5] dark:border-[#2a2a2a] text-center max-w-md mx-4">
-          <div className="w-20 h-20 bg-slate-100 dark:bg-[#2a2a2a] rounded-full flex items-center justify-center mb-6">
-            <BookOpen className="w-10 h-10 text-[#888888]" />
-          </div>
-          <h2 className="text-2xl font-bold text-[#0a0a0a] dark:text-[#f5f3f0] mb-2 font-serif">No Document Available</h2>
-          <p className="text-[#888888] mb-8">We couldn't find a PDF or EPUB for this title. Please contact the administrator.</p>
-        </div>
+      <div
+        className="flex flex-col items-center justify-center min-h-[100dvh] px-6 text-center"
+        style={{ backgroundColor: theme.bg, color: theme.text }}
+      >
+        <BookOpen className="w-12 h-12 mb-4 opacity-40" />
+        <h2 className="text-2xl font-serif font-semibold mb-2">No Document Available</h2>
+        <p className="text-sm opacity-70 max-w-sm">
+          We couldn&apos;t find a PDF or EPUB for this title. Please contact the administrator.
+        </p>
+        {onLock && (
+          <button
+            type="button"
+            onClick={onLock}
+            className="mt-6 px-5 py-2.5 rounded-full text-xs font-bold uppercase tracking-widest text-white"
+            style={{ backgroundColor: theme.accent }}
+          >
+            Enter Another Code
+          </button>
+        )}
       </div>
     );
   }
 
-  function onDocumentLoadSuccess({ numPages }) {
-    setNumPages(numPages);
-    setPageNumber(1);
-  }
-
-  const pageVideos = videos.filter(v => v.order === pageNumber);
-  const isLastPdfPage = numPages && pageNumber === numPages;
-  const pageAudios = audios.filter(a => a.order === pageNumber || (isLastPdfPage && !a.order));
-  const unboundVideos = isEpub ? videos : pageVideos;
-  const unboundAudios = isEpub ? audios : pageAudios;
-
-  const handlePrevPage = () => setPageNumber(p => Math.max(p - 1, 1));
-  const handleNextPage = () => setPageNumber(p => Math.min(p + 1, numPages || 1));
-
-  const toggleFullscreen = () => {
-    setIsFullscreen(!isFullscreen);
-    if (!isFullscreen) {
-      document.documentElement.requestFullscreen().catch(() => {});
-    } else {
-      document.exitFullscreen().catch(() => {});
-    }
-  };
+  const hasCompanion = videos.length > 0 || audios.length > 0;
 
   return (
-    <div className={`min-h-screen bg-[#f5f3f0] dark:bg-[#0a0a0a] text-[#0a0a0a] dark:text-[#f5f3f0] transition-colors duration-500 selection:bg-[#ff6b35]/30 pb-20 leading-[1.6] ${isFullscreen ? 'pseudo-fullscreen' : ''}`}>
-
-      {/* Top Header */}
-      <header className="sticky top-0 z-40 bg-white/80 dark:bg-[#0a0a0a]/80 backdrop-blur-xl border-b border-[#e5e5e5] dark:border-[#2a2a2a] transition-colors">
-        <div className="max-w-6xl mx-auto pl-[max(1rem,env(safe-area-inset-left))] pr-[max(1rem,env(safe-area-inset-right))] sm:px-6 py-3 sm:py-4 [@media(orientation:landscape)_and_(max-height:540px)]:py-2 flex items-center justify-between">
-          <div className="flex items-center gap-3 sm:gap-4 min-w-0">
-            <div className="p-2 bg-[#ff6b35]/10 rounded-lg shrink-0">
-              <BookOpen className="w-5 h-5 text-[#ff6b35]" />
-            </div>
-            <div className="flex flex-col min-w-0">
-              <h1 className="text-sm font-bold text-[#0a0a0a] dark:text-[#f5f3f0] tracking-tight font-serif truncate">{initialContent.title}</h1>
-              <p className="text-[10px] uppercase tracking-[0.15em] text-[#888888] font-bold">Digital Library</p>
-            </div>
-          </div>
-
-          <div className="flex items-center gap-2 shrink-0">
-            {!isEpub && numPages && (
-              <div className="hidden sm:block text-xs font-medium text-[#888888] mr-4">
-                Page {pageNumber} / {numPages}
-              </div>
-            )}
-            <button
-              onClick={toggleFullscreen}
-              className="p-2 rounded-full hover:bg-slate-200 dark:hover:bg-[#2a2a2a] transition-colors text-[#888888]"
-              title="Toggle Fullscreen"
-            >
-              {isFullscreen ? <Minimize2 className="w-5 h-5" /> : <Maximize2 className="w-5 h-5" />}
-            </button>
-          </div>
-        </div>
-
-        {!isEpub && numPages && (
-          <div className="w-full h-1 bg-[#1a1a1a]">
-            <div
-              className="h-full bg-[#ff6b35] transition-all duration-300 ease-out shadow-[0_0_8px_rgba(255,107,53,0.5)]"
-              style={{ width: `${(pageNumber / numPages) * 100}%` }}
-            />
-          </div>
-        )}
-      </header>
-
-      {/* Main Reader Layout */}
-      <main className="max-w-7xl mx-auto pl-[max(0.75rem,env(safe-area-inset-left))] pr-[max(0.75rem,env(safe-area-inset-right))] sm:px-6 md:px-8 pt-4 sm:pt-8 pb-24 sm:pb-32 flex flex-col lg:flex-row gap-6 sm:gap-10">
-
-        {/* Reader Stage */}
-        <div className="flex-1 flex flex-col items-center">
-          <div className={`relative w-full max-w-4xl transition-all duration-500
-            ${isFullscreen ? 'max-w-none' : 'bg-white dark:bg-[#1a1a1a] rounded-2xl shadow-2xl border border-[#e5e5e5] dark:border-[#2a2a2a] overflow-hidden shadow-[#ff6b35]/10'}
-            ${!isFullscreen ? 'min-h-[68dvh] lg:min-h-[85dvh] [@media(orientation:landscape)_and_(max-height:540px)]:min-h-[calc(100dvh-6.5rem)]' : 'h-full'}`}>
-
-            {isEpub ? (
-              <div className={`relative ${isFullscreen ? 'h-[calc(100dvh-80px)]' : 'h-[72dvh] lg:h-[85dvh] [@media(orientation:landscape)_and_(max-height:540px)]:h-[calc(100dvh-6.5rem)]'} overflow-hidden`}>
-                {epubLoading ? (
-                  <div className="absolute inset-0 flex flex-col items-center justify-center bg-[#f5f3f0] dark:bg-[#0a0a0a] text-[#888888] z-10">
-                    <Loader2 className="w-10 h-10 animate-spin mb-4 text-[#ff6b35]" />
-                    <p className="font-medium text-sm">Downloading Chapter...</p>
-                  </div>
-                ) : epubError ? (
-                  <div className="absolute inset-0 flex items-center justify-center p-8">
-                    <div className="text-[#ff6b35] p-8 text-center border-dashed border-2 border-[#ff6b35]/30 rounded-2xl max-w-sm">
-                      <p className="font-bold mb-2">Reader Error</p>
-                      <p className="text-sm opacity-80">{epubError}</p>
-                    </div>
-                  </div>
-                ) : epubData ? (
-                  <div className="h-full w-full overflow-hidden">
-                    <ReactReader
-                      url={epubData}
-                      location={location}
-                      locationChanged={(epubcifi) => setLocation(epubcifi)}
-                      getRendition={(val) => {
-                        setRendition(val);
-                        val.themes.default({
-                          '::selection': { background: 'rgba(255, 107, 53, 0.3)' },
-                          body: {
-                            fontFamily: 'Georgia, serif',
-                            margin: '0 auto'
-                          }
-                        });
-
-                        val.hooks.content.register((contents) => {
-                          const links = contents.document.querySelectorAll('a[href^="http"]');
-                          links.forEach((link) => {
-                            link.setAttribute('target', '_blank');
-                            link.setAttribute('rel', 'noopener noreferrer');
-                            link.onclick = (e) => {
-                              e.preventDefault();
-                              window.open(link.href, '_blank', 'noopener,noreferrer');
-                            };
-                          });
-                        });
-                      }}
-                    />
-                  </div>
-                ) : null}
-              </div>
-            ) : (
-              <div className="flex justify-center p-2 sm:p-6 h-full">
-                {renderError ? (
-                  <div className="text-[#ff6b35] p-12 text-center border-dashed border-2 border-[#ff6b35]/30 rounded-2xl max-w-md">
-                    <p className="font-bold mb-2">PDF Load Failed</p>
-                    <p className="text-sm opacity-80">The document could not be loaded. This may be due to CORS restrictions or a corrupted file.</p>
-                  </div>
-                ) : (
-                  <Document
-                    file={bookUrl}
-                    onLoadSuccess={onDocumentLoadSuccess}
-                    onLoadError={() => setRenderError(true)}
-                    loading={<div className="py-20 flex flex-col items-center"><Loader2 className="w-10 h-10 animate-spin text-[#ff6b35] mb-4" /><p className="text-sm text-[#888888]">Rendering Page...</p></div>}
+    <div
+      ref={rootRef}
+      className="fixed inset-0 z-[55] flex flex-col w-full h-[100dvh] overflow-hidden select-none transition-colors duration-300"
+      style={{ backgroundColor: theme.bg, color: theme.text }}
+    >
+      {/* Kindle Top Bar */}
+      <AnimatePresence>
+        {chromeVisible && (
+          <motion.header
+            initial={{ y: -64, opacity: 0 }}
+            animate={{ y: 0, opacity: 1 }}
+            exit={{ y: -64, opacity: 0 }}
+            transition={{ duration: 0.2, ease: 'easeOut' }}
+            className="absolute top-0 inset-x-0 z-30 border-b backdrop-blur-md"
+            style={{
+              backgroundColor: `${theme.chromeBg}ee`,
+              borderColor: theme.border,
+              paddingTop: 'env(safe-area-inset-top)',
+              paddingLeft: 'max(0.5rem, env(safe-area-inset-left))',
+              paddingRight: 'max(0.5rem, env(safe-area-inset-right))',
+            }}
+          >
+            <div className="max-w-5xl mx-auto h-12 sm:h-14 [@media(max-height:500px)_and_(orientation:landscape)]:h-10 flex items-center justify-between gap-1 sm:gap-2 px-1 sm:px-3">
+              <div className="flex items-center gap-1.5 sm:gap-2 min-w-0 flex-1">
+                {isEpub && (
+                  <button
+                    type="button"
+                    onClick={() => setTocOpen(true)}
+                    className="w-10 h-10 rounded-full flex items-center justify-center shrink-0 transition-opacity hover:opacity-75 active:scale-95"
+                    aria-label="Table of contents and bookmarks"
+                    title="Contents & Bookmarks"
                   >
-                    <AnimatePresence mode="wait">
-                      <motion.div
-                        key={pageNumber}
-                        initial={{ opacity: 0, y: 10, scale: 0.99 }}
-                        animate={{ opacity: 1, y: 0, scale: 1 }}
-                        exit={{ opacity: 0, y: -10, scale: 0.99 }}
-                        transition={{ duration: 0.4, ease: [0.23, 1, 0.32, 1] }}
-                        className="shadow-2xl ring-1 ring-[#2a2a2a]"
-                      >
-                        <Page
-                          pageNumber={pageNumber}
-                          width={Math.min(window.innerWidth - 60, 850)}
-                          renderTextLayer={true}
-                          renderAnnotationLayer={true}
-                          className="bg-white dark:bg-[#1a1a1a]"
-                        />
-                      </motion.div>
-                    </AnimatePresence>
-                  </Document>
+                    <List className="w-5 h-5" />
+                  </button>
+                )}
+                <div className="min-w-0">
+                  <h1 className="text-sm sm:text-base font-serif font-semibold truncate leading-tight">
+                    {initialContent.title}
+                  </h1>
+                  <p className="text-[10px] sm:text-[11px] truncate leading-tight" style={{ color: theme.muted }}>
+                    {isEpub
+                      ? chapterLabel || 'Kindle Edition'
+                      : numPages
+                        ? `Page ${pageNumber} of ${numPages}`
+                        : 'Document'}
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-0.5 sm:gap-1 shrink-0">
+                {hasCompanion && (
+                  <button
+                    type="button"
+                    onClick={() => setMediaOpen(true)}
+                    className="h-9 px-2.5 sm:px-3 rounded-full text-xs font-semibold flex items-center gap-1.5 mr-0.5"
+                    style={{ backgroundColor: `${theme.accent}18`, color: theme.accent }}
+                    aria-label="Companion audio and video"
+                  >
+                    <Film className="w-3.5 h-3.5" />
+                    <span className="hidden sm:inline">Extras</span>
+                  </button>
+                )}
+                {isEpub && (
+                  <button
+                    type="button"
+                    onClick={() => setSearchOpen(true)}
+                    className="w-10 h-10 rounded-full flex items-center justify-center hover:opacity-75 active:scale-95"
+                    aria-label="Search in book"
+                    title="Search"
+                  >
+                    <Search className="w-[18px] h-[18px]" />
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setSettingsOpen(true)}
+                  className="w-10 h-10 rounded-full flex items-center justify-center hover:opacity-75 active:scale-95"
+                  aria-label="Display and font settings"
+                  title="Display Settings"
+                >
+                  <span className="font-serif text-base font-bold tracking-tight">Aa</span>
+                </button>
+                {isEpub && (
+                  <button
+                    type="button"
+                    onClick={toggleBookmark}
+                    className="w-10 h-10 rounded-full flex items-center justify-center hover:opacity-75 active:scale-95"
+                    aria-label={isBookmarked ? 'Remove bookmark' : 'Bookmark this page'}
+                    title={isBookmarked ? 'Remove bookmark' : 'Bookmark'}
+                  >
+                    <Bookmark
+                      className="w-[18px] h-[18px]"
+                      style={{ color: isBookmarked ? theme.accent : theme.text }}
+                      fill={isBookmarked ? theme.accent : 'none'}
+                    />
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={toggleFullscreen}
+                  className="hidden sm:flex w-10 h-10 rounded-full items-center justify-center hover:opacity-75 active:scale-95"
+                  aria-label="Toggle full screen"
+                  title="Full Screen"
+                >
+                  {isFullscreen ? <Minimize2 className="w-[18px] h-[18px]" /> : <Maximize2 className="w-[18px] h-[18px]" />}
+                </button>
+                {onLock && (
+                  <button
+                    type="button"
+                    onClick={onLock}
+                    className="w-10 h-10 rounded-full flex items-center justify-center hover:opacity-75 active:scale-95"
+                    aria-label="Lock and exit book"
+                    title="Lock"
+                  >
+                    <Lock className="w-[17px] h-[17px]" />
+                  </button>
                 )}
               </div>
+            </div>
+          </motion.header>
+        )}
+      </AnimatePresence>
+
+      {/* Main Kindle Reading Stage — fixed safe-frame padding keeps text clear of HUD & prevents re-pagination */}
+      <main
+        className="relative flex-1 min-h-0 w-full flex justify-center overflow-hidden pt-[calc(3.25rem+env(safe-area-inset-top))] sm:pt-[calc(3.75rem+env(safe-area-inset-top))] pb-[calc(4.5rem+env(safe-area-inset-bottom))] [@media(max-height:500px)_and_(orientation:landscape)]:pt-[calc(2.65rem+env(safe-area-inset-top))] [@media(max-height:500px)_and_(orientation:landscape)]:pb-[calc(2.85rem+env(safe-area-inset-bottom))]"
+        style={{
+          paddingLeft: 'env(safe-area-inset-left)',
+          paddingRight: 'env(safe-area-inset-right)',
+        }}
+      >
+        {isEpub ? (
+          <div className="relative w-full max-w-[840px] h-full flex items-center">
+            {/* Desktop / tablet side turn buttons (hidden on compact landscape phones) */}
+            {prefs.flow === 'paginated' && epubData && (
+              <button
+                type="button"
+                onClick={prevPage}
+                disabled={atEdges.atStart}
+                className="hidden md:flex [@media(max-height:500px)]:hidden w-10 h-24 items-center justify-center rounded-xl opacity-35 hover:opacity-90 disabled:opacity-10 transition-opacity shrink-0"
+                aria-label="Previous page"
+              >
+                <ChevronLeft className="w-6 h-6" />
+              </button>
+            )}
+
+            <div
+              ref={stageRef}
+              className="relative flex-1 h-full min-w-0 overflow-hidden"
+              style={{
+                paddingLeft: horizontalPad,
+                paddingRight: horizontalPad,
+              }}
+            >
+              {epubLoading ? (
+                <div className="absolute inset-0 flex flex-col items-center justify-center gap-3">
+                  <Loader2 className="w-9 h-9 animate-spin" style={{ color: theme.accent }} />
+                  <p className="text-sm font-medium" style={{ color: theme.muted }}>
+                    Opening {initialContent.title}…
+                  </p>
+                </div>
+              ) : epubError ? (
+                <div className="absolute inset-0 flex flex-col items-center justify-center p-6 text-center">
+                  <p className="font-semibold mb-1">Couldn&apos;t open ebook</p>
+                  <p className="text-xs mb-4" style={{ color: theme.muted }}>{epubError}</p>
+                  <button
+                    type="button"
+                    onClick={() => setReloadNonce((n) => n + 1)}
+                    className="inline-flex items-center gap-2 h-10 px-5 rounded-full text-xs font-semibold text-white"
+                    style={{ backgroundColor: theme.accent }}
+                  >
+                    <RotateCw className="w-3.5 h-3.5" /> Retry
+                  </button>
+                </div>
+              ) : epubData ? (
+                <EpubView
+                  key={`${bookUrl}-${prefs.flow}`}
+                  ref={epubViewRef}
+                  url={epubData}
+                  location={location}
+                  locationChanged={(loc) => setLocation(loc)}
+                  tocChanged={(items) => setToc(items || [])}
+                  getRendition={handleGetRendition}
+                  epubOptions={epubOptions}
+                  epubViewStyles={epubViewStyles}
+                  loadingView={(
+                    <div className="absolute inset-0 flex flex-col items-center justify-center gap-3">
+                      <Loader2 className="w-8 h-8 animate-spin" style={{ color: theme.accent }} />
+                      <p className="text-xs font-medium" style={{ color: theme.muted }}>Formatting pages…</p>
+                    </div>
+                  )}
+                />
+              ) : null}
+            </div>
+
+            {prefs.flow === 'paginated' && epubData && (
+              <button
+                type="button"
+                onClick={nextPage}
+                disabled={atEdges.atEnd}
+                className="hidden md:flex [@media(max-height:500px)]:hidden w-10 h-24 items-center justify-center rounded-xl opacity-35 hover:opacity-90 disabled:opacity-10 transition-opacity shrink-0"
+                aria-label="Next page"
+              >
+                <ChevronRight className="w-6 h-6" />
+              </button>
             )}
           </div>
-        </div>
+        ) : (
+          <div
+            ref={stageRef}
+            onClick={() => setChromeVisible((v) => !v)}
+            className="w-full h-full overflow-y-auto overscroll-contain flex justify-center py-3 px-3"
+          >
+            {pdfError ? (
+              <div className="my-auto text-center p-6 max-w-sm">
+                <p className="font-semibold mb-2">PDF Load Failed</p>
+                <p className="text-xs" style={{ color: theme.muted }}>
+                  The document could not be loaded. Check your connection and try again.
+                </p>
+              </div>
+            ) : (
+              <Document
+                file={bookUrl}
+                onLoadSuccess={({ numPages: total }) => {
+                  setNumPages(total);
+                  setPageNumber(1);
+                }}
+                onLoadError={() => setPdfError(true)}
+                loading={(
+                  <div className="py-20 flex flex-col items-center">
+                    <Loader2 className="w-8 h-8 animate-spin mb-3" style={{ color: theme.accent }} />
+                    <p className="text-xs" style={{ color: theme.muted }}>Rendering page…</p>
+                  </div>
+                )}
+              >
+                <Page
+                  pageNumber={pageNumber}
+                  width={Math.min(Math.max(stageWidth - 24, 260), 820)}
+                  renderTextLayer
+                  renderAnnotationLayer
+                />
+              </Document>
+            )}
+          </div>
+        )}
+      </main>
 
-        {/* Media Companion Sidebar */}
-        {(unboundVideos.length > 0 || unboundAudios.length > 0) && (
-          <aside className="w-full lg:w-80 shrink-0 flex flex-col gap-8">
-            <div className="sticky top-28">
-              <div className="flex items-center gap-2 mb-6">
-                <div className="w-1 h-4 bg-[#ff6b35] rounded-full" />
-                <h3 className="text-xs font-black uppercase tracking-[0.2em] text-[#0a0a0a] dark:text-[#f5f3f0]">
-                  {isEpub ? "Companion Media" : `Page ${pageNumber} Assets`}
-                </h3>
+      {/* Subtle Whisper Footer when Chrome is Hidden (Kindle reading status) */}
+      {!chromeVisible && isEpub && (
+        <div
+          className="pointer-events-none absolute inset-x-0 bottom-[max(4px,env(safe-area-inset-bottom))] z-20 flex items-center justify-between px-5 text-[11px] font-medium opacity-55"
+          style={{ color: theme.muted }}
+        >
+          <span className="truncate max-w-[65%]">
+            {pageInfo.page > 0 && pageInfo.total > 0
+              ? `Page ${pageInfo.page} of ${pageInfo.total}`
+              : chapterLabel}
+          </span>
+          <span className="tabular-nums">{progressPct}%</span>
+        </div>
+      )}
+
+      {/* Kindle Bottom Progress Bar */}
+      <AnimatePresence>
+        {chromeVisible && (
+          <motion.footer
+            initial={{ y: 72, opacity: 0 }}
+            animate={{ y: 0, opacity: 1 }}
+            exit={{ y: 72, opacity: 0 }}
+            transition={{ duration: 0.2, ease: 'easeOut' }}
+            className="absolute bottom-0 inset-x-0 z-30 border-t backdrop-blur-md"
+            style={{
+              backgroundColor: `${theme.chromeBg}ee`,
+              borderColor: theme.border,
+              paddingBottom: 'max(0.5rem, env(safe-area-inset-bottom))',
+              paddingLeft: 'max(0.75rem, env(safe-area-inset-left))',
+              paddingRight: 'max(0.75rem, env(safe-area-inset-right))',
+            }}
+          >
+            <div className="max-w-3xl mx-auto px-2 py-2 [@media(max-height:500px)_and_(orientation:landscape)]:py-1 flex flex-col [@media(max-height:500px)_and_(orientation:landscape)]:flex-row [@media(max-height:500px)_and_(orientation:landscape)]:items-center gap-1.5 [@media(max-height:500px)_and_(orientation:landscape)]:gap-3">
+              <div className="flex items-center gap-3 flex-1 min-w-0">
+                <button
+                  type="button"
+                  onClick={prevPage}
+                  disabled={isEpub ? atEdges.atStart : pageNumber <= 1}
+                  className="w-8 h-8 rounded-full flex items-center justify-center shrink-0 disabled:opacity-25"
+                  aria-label="Previous page"
+                >
+                  <ChevronLeft className="w-4 h-4" />
+                </button>
+
+                {isEpub ? (
+                  <input
+                    type="range"
+                    min={0}
+                    max={100}
+                    value={scrubPct ?? progressPct}
+                    disabled={!locationsReady}
+                    onChange={(e) => {
+                      const val = Number(e.target.value);
+                      setScrubPct(val);
+                      clearTimeout(scrubTimerRef.current);
+                      scrubTimerRef.current = setTimeout(() => {
+                        handleScrub(val);
+                        setScrubPct(null);
+                      }, 100);
+                    }}
+                    className="flex-1 h-1.5 cursor-pointer disabled:opacity-40 accent-[#ff6b35]"
+                    aria-label="Book progress"
+                  />
+                ) : (
+                  <input
+                    type="range"
+                    min={1}
+                    max={numPages || 1}
+                    value={pageNumber}
+                    disabled={!numPages}
+                    onChange={(e) => setPageNumber(Number(e.target.value))}
+                    className="flex-1 h-1.5 cursor-pointer accent-[#ff6b35]"
+                    aria-label="PDF page"
+                  />
+                )}
+
+                <button
+                  type="button"
+                  onClick={nextPage}
+                  disabled={isEpub ? atEdges.atEnd : pageNumber >= (numPages || 1)}
+                  className="w-8 h-8 rounded-full flex items-center justify-center shrink-0 disabled:opacity-25"
+                  aria-label="Next page"
+                >
+                  <ChevronRight className="w-4 h-4" />
+                </button>
               </div>
 
-              <div className="grid grid-cols-1 gap-4">
-                {unboundVideos.map((video, idx) => {
-                  const vUrl = video.url || video.playUrl || (video.youtubeId ? `https://www.youtube.com/watch?v=${video.youtubeId}` : '');
-                  return (
-                    <div key={idx} className="group relative">
-                      <div className="absolute -inset-1 bg-gradient-to-r from-[#ff6b35] to-[#e55a24] rounded-2xl blur opacity-0 group-hover:opacity-20 transition-opacity duration-500" />
-                      <VideoTrigger title={video.title} url={vUrl} />
-                    </div>
-                  );
-                })}
+              <div className="flex items-center justify-between text-[11px] px-1 shrink-0" style={{ color: theme.muted }}>
+                <span className="truncate max-w-[65%] [@media(max-height:500px)_and_(orientation:landscape)]:hidden">
+                  {isEpub
+                    ? chapterLabel || 'Tap sides to turn pages • Tap center for menu'
+                    : `Page ${pageNumber} of ${numPages || '—'}`}
+                </span>
+                <span className="tabular-nums font-semibold">
+                  {isEpub
+                    ? `${pageInfo.page > 0 ? `p. ${pageInfo.page}/${pageInfo.total} • ` : ''}${scrubPct ?? progressPct}%`
+                    : numPages
+                      ? `${Math.round((pageNumber / numPages) * 100)}%`
+                      : ''}
+                </span>
+              </div>
+            </div>
+          </motion.footer>
+        )}
+      </AnimatePresence>
 
-                {unboundAudios.length > 0 && (
-                  <div className="mt-6 pt-6 border-t border-[#2a2a2a]">
-                    <div className="flex items-center gap-2 mb-4 text-[#888888]">
-                      <Volume2 className="w-4 h-4" />
-                      <span className="text-xs font-bold uppercase tracking-widest">Audio Notes</span>
+      {/* TOC & Bookmarks Drawer */}
+      <KindleTocDrawer
+        open={tocOpen}
+        onClose={() => setTocOpen(false)}
+        title={initialContent.title}
+        toc={toc}
+        activeHref={activeHref}
+        bookmarks={bookmarks}
+        onSelectHref={jumpTo}
+        onSelectCfi={jumpTo}
+        onDeleteBookmark={deleteBookmark}
+        theme={theme}
+      />
+
+      {/* Display / Font / Theme Sheet */}
+      <KindleSettingsPanel
+        open={settingsOpen}
+        onClose={() => setSettingsOpen(false)}
+        prefs={prefs}
+        onUpdatePrefs={updatePrefs}
+        theme={theme}
+        isEpub={isEpub}
+      />
+
+      {/* In-Book Search Drawer */}
+      <KindleSearchDrawer
+        open={searchOpen}
+        onClose={() => setSearchOpen(false)}
+        book={rendition?.book}
+        onSelectCfi={jumpTo}
+        theme={theme}
+      />
+
+      {/* Companion Audio & Video Sheet */}
+      <AnimatePresence>
+        {mediaOpen && hasCompanion && (
+          <div className="fixed inset-0 z-[80] flex justify-end">
+            <motion.div
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              onClick={() => setMediaOpen(false)}
+              className="absolute inset-0 bg-black/50 backdrop-blur-[2px]"
+            />
+            <motion.aside
+              initial={{ x: '100%' }}
+              animate={{ x: 0 }}
+              exit={{ x: '100%' }}
+              transition={{ type: 'spring', damping: 30, stiffness: 320 }}
+              className="relative z-10 w-[min(92vw,400px)] h-full overflow-y-auto overscroll-contain p-5 shadow-2xl border-l"
+              style={{
+                backgroundColor: theme.chromeBg,
+                color: theme.text,
+                borderColor: theme.border,
+                paddingTop: 'max(1rem, env(safe-area-inset-top))',
+                paddingBottom: 'max(1.5rem, env(safe-area-inset-bottom))',
+              }}
+            >
+              <div className="flex items-center justify-between mb-5">
+                <h3 className="text-sm font-bold uppercase tracking-[0.18em]" style={{ color: theme.muted }}>
+                  Companion Media
+                </h3>
+                <button
+                  type="button"
+                  onClick={() => setMediaOpen(false)}
+                  className="w-9 h-9 rounded-full flex items-center justify-center"
+                  style={{ backgroundColor: theme.surface }}
+                  aria-label="Close companion media"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+              <div className="space-y-4">
+                {videos.map((v, idx) => {
+                  const vUrl = v.url || v.playUrl || (v.youtubeId ? `https://www.youtube.com/watch?v=${v.youtubeId}` : '');
+                  return <VideoTrigger key={idx} title={v.title} url={vUrl} />;
+                })}
+                {audios.length > 0 && (
+                  <div className="pt-3">
+                    <div className="flex items-center gap-2 mb-3 text-xs font-bold uppercase tracking-wider" style={{ color: theme.muted }}>
+                      <Volume2 className="w-4 h-4" /> Audio Notes
                     </div>
                     <AudioSection
-                      tracks={unboundAudios.map((a, i) => ({
+                      tracks={audios.map((a, i) => ({
                         id: i,
                         title: a.title,
-                        url: a.url || a.playUrl || ''
+                        url: a.url || a.playUrl || '',
                       }))}
                     />
                   </div>
                 )}
               </div>
-            </div>
-          </aside>
-        )}
-      </main>
-
-      {/* Refined PDF Navigation */}
-      {!isEpub && numPages && (
-        <div className="fixed bottom-8 left-1/2 -translate-x-1/2 flex items-center gap-3 p-2 bg-white/90 dark:bg-[#1a1a1a]/90 backdrop-blur-2xl border border-[#e5e5e5] dark:border-[#2a2a2a] rounded-full shadow-2xl z-50 transition-all hover:scale-105 active:scale-95">
-          <button
-            onClick={handlePrevPage}
-            disabled={pageNumber <= 1}
-            className="p-3 rounded-full hover:bg-slate-200 dark:hover:bg-[#2a2a2a] disabled:opacity-20 transition-colors text-[#0a0a0a] dark:text-[#f5f3f0]"
-            aria-label="Previous Page"
-          >
-            <ChevronLeft className="w-5 h-5" />
-          </button>
-
-          <div className="flex flex-col items-center px-3">
-            <span className="text-[10px] font-bold uppercase tracking-tighter text-[#888888]">Page</span>
-            <span className="text-sm font-mono font-bold text-[#0a0a0a] dark:text-[#f5f3f0]">
-              {pageNumber} <span className="text-[#888888] mx-1">/</span> {numPages}
-            </span>
+            </motion.aside>
           </div>
-
-          <button
-            onClick={handleNextPage}
-            disabled={pageNumber >= numPages}
-            className="p-3 rounded-full hover:bg-slate-200 dark:hover:bg-[#2a2a2a] disabled:opacity-20 transition-colors text-[#0a0a0a] dark:text-[#f5f3f0]"
-            aria-label="Next Page"
-          >
-            <ChevronRight className="w-5 h-5" />
-          </button>
-        </div>
-      )}
+        )}
+      </AnimatePresence>
     </div>
   );
 }
