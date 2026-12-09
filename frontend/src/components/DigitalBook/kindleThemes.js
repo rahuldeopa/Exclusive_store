@@ -109,8 +109,12 @@ export function buildEpubThemeRules(theme, prefs) {
       color: `${theme.text} !important`,
       'font-family': `${font.stack} !important`,
     },
-    'a, a *': {
+    'a[href], a[href] *': {
       color: `${theme.link} !important`,
+      'text-decoration': 'underline !important',
+      'text-underline-offset': '3px !important',
+      cursor: 'pointer !important',
+      '-webkit-tap-highlight-color': 'rgba(255, 107, 53, 0.25) !important',
     },
     'img, svg, figure': {
       'max-width': '100% !important',

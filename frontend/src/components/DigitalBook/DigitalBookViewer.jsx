@@ -60,6 +60,93 @@ function flattenToc(items = []) {
   return flat;
 }
 
+function linkifyPlainTextUrls(doc) {
+  if (!doc?.body || !doc.createTreeWalker) return;
+  const urlRe = /(?:https?:\/\/|www\.)[^\s<>"')]+/gi;
+  const nodes = [];
+  const walker = doc.createTreeWalker(doc.body, NodeFilter.SHOW_TEXT, null, false);
+  let node;
+  while ((node = walker.nextNode())) {
+    if (node.parentElement?.closest('a, script, style, code, pre')) continue;
+    if (urlRe.test(node.nodeValue || '')) nodes.push(node);
+    urlRe.lastIndex = 0;
+  }
+
+  for (const textNode of nodes) {
+    const text = textNode.nodeValue || '';
+    const frag = doc.createDocumentFragment();
+    let last = 0;
+    urlRe.lastIndex = 0;
+    let m;
+    while ((m = urlRe.exec(text))) {
+      let rawUrl = m[0];
+      let trailing = '';
+      while (/[.,;!?)]$/.test(rawUrl)) {
+        trailing = rawUrl.slice(-1) + trailing;
+        rawUrl = rawUrl.slice(0, -1);
+      }
+      if (m.index > last) frag.appendChild(doc.createTextNode(text.slice(last, m.index)));
+      const a = doc.createElement('a');
+      a.href = /^https?:\/\//i.test(rawUrl) ? rawUrl : `https://${rawUrl}`;
+      a.textContent = rawUrl;
+      a.setAttribute('target', '_blank');
+      a.setAttribute('rel', 'noopener noreferrer');
+      frag.appendChild(a);
+      if (trailing) frag.appendChild(doc.createTextNode(trailing));
+      last = m.index + m[0].length;
+    }
+    if (last < text.length) frag.appendChild(doc.createTextNode(text.slice(last)));
+    textNode.parentNode?.replaceChild(frag, textNode);
+  }
+}
+
+function ensureIframeSandboxPermissions(iframe) {
+  if (!iframe?.sandbox) return;
+  try {
+    iframe.sandbox.add(
+      'allow-popups',
+      'allow-popups-to-escape-sandbox',
+      'allow-top-navigation-by-user-activation'
+    );
+  } catch {
+    // ignore if sandbox DOMTokenList is read-only
+  }
+}
+
+function wireExternalLinks(doc, win) {
+  ensureIframeSandboxPermissions(win.frameElement);
+
+  linkifyPlainTextUrls(doc);
+
+  doc.querySelectorAll('a[href]').forEach((link) => {
+    const rawHref = (link.getAttribute('href') || '').trim();
+    if (!rawHref || rawHref.startsWith('#')) return;
+
+    const cleanHref = rawHref.startsWith('//') ? `https:${rawHref}` : rawHref;
+    if (cleanHref !== link.getAttribute('href')) {
+      link.setAttribute('href', cleanHref);
+    }
+
+    if (/^(mailto|tel):/i.test(cleanHref)) {
+      link.removeAttribute('target');
+      link.addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        window.location.assign(cleanHref);
+      });
+      return;
+    }
+
+    if (/^https?:\/\//i.test(cleanHref)) {
+      link.setAttribute('target', '_blank');
+      link.setAttribute('rel', 'noopener noreferrer');
+      link.addEventListener('click', (e) => {
+        e.stopPropagation();
+      });
+    }
+  });
+}
+
 function findChapterLabel(toc, href) {
   if (!href || !toc?.length) return '';
   const target = href.split('#')[0];
@@ -224,6 +311,26 @@ export default function DigitalBookViewer({ passcode, initialContent, onLock }) 
     rendition.themes.fontSize(`${prefs.fontSize}%`);
   }, [rendition, theme, prefs]);
 
+  // Upgrade epubjs iframe sandbox attributes BEFORE srcdoc loads (critical for WebKit/Safari snapshots)
+  useEffect(() => {
+    const el = stageRef.current;
+    if (!el || typeof MutationObserver === 'undefined') return undefined;
+    el.querySelectorAll('iframe').forEach(ensureIframeSandboxPermissions);
+    const mo = new MutationObserver((mutations) => {
+      for (const m of mutations) {
+        for (const node of m.addedNodes) {
+          if (node?.tagName === 'IFRAME') {
+            ensureIframeSandboxPermissions(node);
+          } else if (node?.querySelectorAll) {
+            node.querySelectorAll('iframe').forEach(ensureIframeSandboxPermissions);
+          }
+        }
+      }
+    });
+    mo.observe(el, { childList: true, subtree: true });
+    return () => mo.disconnect();
+  }, [epubData, prefs.flow]);
+
   // Resize epubjs smoothly on mobile rotation, Safari URL bar transitions, and margin changes
   useEffect(() => {
     const el = stageRef.current;
@@ -327,29 +434,25 @@ export default function DigitalBookViewer({ passcode, initialContent, onLock }) 
             }
           }
         })
-        .catch(() => {});
+        .catch(() => { });
     }
 
-    // Wire iframe gestures (swipe + Kindle tap zones + external links)
+    // Wire iframe gestures (swipe + Kindle tap zones + external/mailto links)
     r.hooks.content.register((contents) => {
       const doc = contents.document;
       const win = contents.window;
       if (!doc || doc.__kindleWired) return;
       doc.__kindleWired = true;
 
-      // External http links open in new tab
-      doc.querySelectorAll('a[href^="http"]').forEach((link) => {
-        link.setAttribute('target', '_blank');
-        link.setAttribute('rel', 'noopener noreferrer');
-        link.addEventListener('click', (e) => {
-          e.preventDefault();
-          e.stopPropagation();
-          win.open(link.href, '_blank', 'noopener,noreferrer');
-        });
-      });
+      wireExternalLinks(doc, win);
 
       let touchStart = null;
       let lastTouchAt = 0;
+
+      const isInteractiveTarget = (target) => {
+        const el = target?.nodeType === 1 ? target : target?.parentElement;
+        return Boolean(el?.closest?.('a[href], button, input, audio, video'));
+      };
 
       doc.addEventListener('touchstart', (e) => {
         if (e.touches.length !== 1) {
@@ -371,7 +474,7 @@ export default function DigitalBookViewer({ passcode, initialContent, onLock }) 
 
         // Ignore if user was selecting text or tapped a link/media control
         if (win.getSelection?.()?.toString()?.trim()) return;
-        if (e.target?.closest?.('a, button, input, audio, video')) return;
+        if (isInteractiveTarget(e.target)) return;
 
         lastTouchAt = Date.now();
         const isPaginated = prefsRef.current.flow !== 'scrolled';
@@ -396,7 +499,7 @@ export default function DigitalBookViewer({ passcode, initialContent, onLock }) 
       doc.addEventListener('click', (e) => {
         if (Date.now() - lastTouchAt < 450) return;
         if (win.getSelection?.()?.toString()?.trim()) return;
-        if (e.target?.closest?.('a, button, input, audio, video')) return;
+        if (isInteractiveTarget(e.target)) return;
         const frameRect = win.frameElement?.getBoundingClientRect?.();
         const screenX = (frameRect?.left ?? 0) + e.clientX;
         const vw = window.innerWidth || 1;
@@ -518,6 +621,7 @@ export default function DigitalBookViewer({ passcode, initialContent, onLock }) 
     spread: 'none',
     minSpreadWidth: 1100,
     allowScriptedContent: true,
+    allowPopups: true,
     resizeOnOrientationChange: true,
   }), [prefs.flow]);
 
